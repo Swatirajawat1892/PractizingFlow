@@ -315,3 +315,19 @@ export const denialLlmHistory = pgTable("denial_llm_history", {
 
 export type DenialLlmHistory = typeof denialLlmHistory.$inferSelect;
 export type InsertDenialLlmHistory = typeof denialLlmHistory.$inferInsert;
+
+// 8. LLM Settings (API keys stored as environment secrets, not in DB)
+export const llmSettings = pgTable("llm_settings", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  provider: varchar("provider", { length: 50 }).notNull().default("openai"),
+  model: varchar("model", { length: 100 }).notNull().default("gpt-4o-mini"),
+  temperature: decimal("temperature", { precision: 3, scale: 2 }).default("0.7"),
+  maxTokens: integer("max_tokens").default(1000),
+  systemPrompt: text("system_prompt"),
+  isActive: boolean("is_active").notNull().default(true),
+  updatedAt: timestamp("updated_at").defaultNow(),
+  updatedBy: varchar("updated_by", { length: 100 }),
+});
+
+export type LlmSettings = typeof llmSettings.$inferSelect;
+export type InsertLlmSettings = typeof llmSettings.$inferInsert;
