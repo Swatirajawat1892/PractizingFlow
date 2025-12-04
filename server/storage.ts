@@ -99,6 +99,38 @@ export interface IStorage {
     rarcInfo: Rarc | null;
     groupRule: CarcGroupRule | null;
   }>;
+
+  // Denials summary and advanced search
+  getDenialsSummary(filters?: DenialFilters): Promise<DenialsSummary>;
+  searchDenials(filters: DenialFilters & { page?: number; pageSize?: number }): Promise<{
+    data: ChargeReportData[];
+    total: number;
+    page: number;
+    pageSize: number;
+  }>;
+}
+
+// Types for denial filtering
+export interface DenialFilters {
+  search?: string;
+  fromDate?: string;
+  toDate?: string;
+  payer?: string;
+  status?: string;
+  severity?: string;
+  carcCode?: string;
+  rarcCode?: string;
+  showContractualAdjustments?: boolean;
+  showPatientResponsibility?: boolean;
+}
+
+export interface DenialsSummary {
+  actualDenials: { count: number; amount: number };
+  patientResponsibility: { count: number; amount: number };
+  denialRate: number;
+  avgResolutionDays: number;
+  topDenialReason: { code: string; description: string; count: number } | null;
+  pendingReview: number;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -379,6 +411,164 @@ export class DatabaseStorage implements IStorage {
       rarcInfo: rarcInfo || null,
       groupRule: groupRules[0] || null,
     };
+  }
+
+  // Denials summary
+  async getDenialsSummary(filters?: DenialFilters): Promise<DenialsSummary> {
+    // Build base conditions for denials
+    const conditions: any[] = [eq(chargesReportData.denial, "Yes")];
+    
+    if (filters?.fromDate) {
+      conditions.push(sql`${chargesReportData.dosDate} >= ${filters.fromDate}`);
+    }
+    if (filters?.toDate) {
+      conditions.push(sql`${chargesReportData.dosDate} <= ${filters.toDate}`);
+    }
+    if (filters?.payer) {
+      conditions.push(eq(chargesReportData.insuranceCompanyName, filters.payer));
+    }
+    if (filters?.status) {
+      conditions.push(eq(chargesReportData.claimStatus, filters.status));
+    }
+    if (filters?.carcCode) {
+      conditions.push(or(
+        like(chargesReportData.reasonCode1, `%${filters.carcCode}%`),
+        like(chargesReportData.reasonCode2, `%${filters.carcCode}%`),
+        like(chargesReportData.reasonCode3, `%${filters.carcCode}%`),
+        like(chargesReportData.reasonCode4, `%${filters.carcCode}%`)
+      ));
+    }
+    if (filters?.rarcCode) {
+      conditions.push(or(
+        like(chargesReportData.remarkCode1, `%${filters.rarcCode}%`),
+        like(chargesReportData.remarkCode2, `%${filters.rarcCode}%`),
+        like(chargesReportData.remarkCode3, `%${filters.rarcCode}%`),
+        like(chargesReportData.remarkCode4, `%${filters.rarcCode}%`)
+      ));
+    }
+
+    // Get all denials with conditions
+    const denials = await db.select().from(chargesReportData).where(and(...conditions));
+    
+    // Get all charges for denial rate calculation
+    const allCharges = await db.select().from(chargesReportData);
+    
+    // Calculate summary stats
+    const actualDenials = denials.filter(d => !d.reasonCode1?.startsWith('CO-45') || filters?.showContractualAdjustments);
+    const patientResp = denials.filter(d => d.reasonCode1?.startsWith('PR') || d.dueBy === 'Patient');
+    
+    const actualDenialAmount = actualDenials.reduce((sum, d) => sum + parseFloat(d.denialAmount?.toString() || '0'), 0);
+    const patientRespAmount = patientResp.reduce((sum, d) => sum + parseFloat(d.denialAmount?.toString() || '0'), 0);
+    
+    // Calculate denial rate
+    const denialRate = allCharges.length > 0 ? (denials.length / allCharges.length) * 100 : 0;
+    
+    // Calculate average resolution days (using aging for now)
+    const daysSum = denials.reduce((sum, d) => {
+      const aging = d.aging || '0-30';
+      const match = aging.match(/(\d+)/);
+      return sum + (match ? parseInt(match[1]) : 0);
+    }, 0);
+    const avgResolutionDays = denials.length > 0 ? Math.round(daysSum / denials.length) : 0;
+    
+    // Find top denial reason
+    const reasonCounts: Record<string, { code: string; description: string; count: number }> = {};
+    denials.forEach(d => {
+      if (d.reasonCode1) {
+        const code = d.reasonCode1;
+        if (!reasonCounts[code]) {
+          reasonCounts[code] = { code, description: d.reasonCodeDescription || code, count: 0 };
+        }
+        reasonCounts[code].count++;
+      }
+    });
+    const topReason = Object.values(reasonCounts).sort((a, b) => b.count - a.count)[0] || null;
+    
+    // Count pending review
+    const pendingReview = denials.filter(d => d.reviewNeeded === true).length;
+    
+    return {
+      actualDenials: { count: actualDenials.length, amount: actualDenialAmount },
+      patientResponsibility: { count: patientResp.length, amount: patientRespAmount },
+      denialRate: Math.round(denialRate * 100) / 100,
+      avgResolutionDays,
+      topDenialReason: topReason,
+      pendingReview,
+    };
+  }
+
+  // Search denials with pagination
+  async searchDenials(filters: DenialFilters & { page?: number; pageSize?: number }): Promise<{
+    data: ChargeReportData[];
+    total: number;
+    page: number;
+    pageSize: number;
+  }> {
+    const page = filters.page || 1;
+    const pageSize = filters.pageSize || 20;
+    const offset = (page - 1) * pageSize;
+    
+    // Build conditions
+    const conditions: any[] = [eq(chargesReportData.denial, "Yes")];
+    
+    if (filters.search) {
+      conditions.push(or(
+        like(chargesReportData.patientName, `%${filters.search}%`),
+        like(chargesReportData.insuranceCompanyName, `%${filters.search}%`),
+        sql`CAST(${chargesReportData.claimId} AS TEXT) LIKE ${'%' + filters.search + '%'}`,
+        like(chargesReportData.reasonCode1, `%${filters.search}%`),
+        like(chargesReportData.remarkCode1, `%${filters.search}%`)
+      ));
+    }
+    if (filters.fromDate) {
+      conditions.push(sql`${chargesReportData.dosDate} >= ${filters.fromDate}`);
+    }
+    if (filters.toDate) {
+      conditions.push(sql`${chargesReportData.dosDate} <= ${filters.toDate}`);
+    }
+    if (filters.payer) {
+      conditions.push(eq(chargesReportData.insuranceCompanyName, filters.payer));
+    }
+    if (filters.status) {
+      conditions.push(eq(chargesReportData.claimStatus, filters.status));
+    }
+    if (filters.carcCode) {
+      conditions.push(or(
+        like(chargesReportData.reasonCode1, `%${filters.carcCode}%`),
+        like(chargesReportData.reasonCode2, `%${filters.carcCode}%`),
+        like(chargesReportData.reasonCode3, `%${filters.carcCode}%`),
+        like(chargesReportData.reasonCode4, `%${filters.carcCode}%`)
+      ));
+    }
+    if (filters.rarcCode) {
+      conditions.push(or(
+        like(chargesReportData.remarkCode1, `%${filters.rarcCode}%`),
+        like(chargesReportData.remarkCode2, `%${filters.rarcCode}%`),
+        like(chargesReportData.remarkCode3, `%${filters.rarcCode}%`),
+        like(chargesReportData.remarkCode4, `%${filters.rarcCode}%`)
+      ));
+    }
+    
+    // Filter out CO-45 if not showing contractual adjustments
+    if (!filters.showContractualAdjustments) {
+      conditions.push(sql`(${chargesReportData.reasonCode1} IS NULL OR ${chargesReportData.reasonCode1} NOT LIKE 'CO-45%')`);
+    }
+    
+    // Get total count
+    const countResult = await db.select({ count: sql<number>`count(*)` })
+      .from(chargesReportData)
+      .where(and(...conditions));
+    const total = Number(countResult[0]?.count || 0);
+    
+    // Get paginated data
+    const data = await db.select()
+      .from(chargesReportData)
+      .where(and(...conditions))
+      .orderBy(desc(chargesReportData.denialAmount))
+      .limit(pageSize)
+      .offset(offset);
+    
+    return { data, total, page, pageSize };
   }
 }
 

@@ -9,7 +9,10 @@ import {
   Bell,
   Search,
   ShieldAlert,
-  FileText
+  FileText,
+  AlertTriangle,
+  Database,
+  Link2
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -35,6 +38,8 @@ function SidebarContent({ className }: SidebarProps) {
   const navItems = [
     { href: "/", icon: LayoutDashboard, label: "Dashboard" },
     { href: "/charges", icon: FileText, label: "Charges & Denials" },
+    { href: "/denials", icon: AlertTriangle, label: "Denials Workbench" },
+    { href: "/carc-rarc", icon: Database, label: "CARC/RARC Master" },
     { href: "/users", icon: Users, label: "User Management" },
     { href: "/settings", icon: Settings, label: "Settings" },
   ];

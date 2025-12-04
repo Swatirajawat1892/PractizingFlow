@@ -1,0 +1,550 @@
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Link } from "wouter";
+import { 
+  AlertTriangle, 
+  Users, 
+  TrendingUp, 
+  Clock, 
+  FileWarning, 
+  RefreshCcw,
+  Search,
+  Calendar,
+  Filter,
+  X,
+  Eye,
+  ChevronLeft,
+  ChevronRight
+} from "lucide-react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Badge } from "@/components/ui/badge";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Calendar as CalendarComponent } from "@/components/ui/calendar";
+import { format } from "date-fns";
+import type { ChargeReportData } from "@shared/schema";
+
+interface DenialsSummary {
+  actualDenials: { count: number; amount: number };
+  patientResponsibility: { count: number; amount: number };
+  denialRate: number;
+  avgResolutionDays: number;
+  topDenialReason: { code: string; description: string; count: number } | null;
+  pendingReview: number;
+}
+
+interface DenialFilters {
+  search: string;
+  fromDate: Date | undefined;
+  toDate: Date | undefined;
+  payer: string;
+  status: string;
+  severity: string;
+  carcCode: string;
+  rarcCode: string;
+  showContractualAdjustments: boolean;
+  showPatientResponsibility: boolean;
+}
+
+const initialFilters: DenialFilters = {
+  search: "",
+  fromDate: undefined,
+  toDate: undefined,
+  payer: "",
+  status: "",
+  severity: "",
+  carcCode: "",
+  rarcCode: "",
+  showContractualAdjustments: false,
+  showPatientResponsibility: true,
+};
+
+const STATUS_OPTIONS = ["Pending", "Denied", "Appealed", "In Review", "Closed"];
+const SEVERITY_OPTIONS = ["High", "Medium", "Low"];
+
+export default function DenialsPage() {
+  const [filters, setFilters] = useState<DenialFilters>(initialFilters);
+  const [appliedFilters, setAppliedFilters] = useState<DenialFilters>(initialFilters);
+  const [page, setPage] = useState(1);
+  const pageSize = 20;
+
+  const buildQueryString = (f: DenialFilters, p: number) => {
+    const params = new URLSearchParams();
+    if (f.search) params.set("search", f.search);
+    if (f.fromDate) params.set("fromDate", format(f.fromDate, "yyyy-MM-dd"));
+    if (f.toDate) params.set("toDate", format(f.toDate, "yyyy-MM-dd"));
+    if (f.payer) params.set("payer", f.payer);
+    if (f.status) params.set("status", f.status);
+    if (f.severity) params.set("severity", f.severity);
+    if (f.carcCode) params.set("carcCode", f.carcCode);
+    if (f.rarcCode) params.set("rarcCode", f.rarcCode);
+    params.set("showContractualAdjustments", String(f.showContractualAdjustments));
+    params.set("showPatientResponsibility", String(f.showPatientResponsibility));
+    params.set("page", String(p));
+    params.set("pageSize", String(pageSize));
+    return params.toString();
+  };
+
+  const { data: summary, isLoading: summaryLoading } = useQuery<DenialsSummary>({
+    queryKey: ["/api/denials/summary", appliedFilters],
+    queryFn: async () => {
+      const params = new URLSearchParams();
+      if (appliedFilters.fromDate) params.set("fromDate", format(appliedFilters.fromDate, "yyyy-MM-dd"));
+      if (appliedFilters.toDate) params.set("toDate", format(appliedFilters.toDate, "yyyy-MM-dd"));
+      if (appliedFilters.payer) params.set("payer", appliedFilters.payer);
+      if (appliedFilters.status) params.set("status", appliedFilters.status);
+      if (appliedFilters.carcCode) params.set("carcCode", appliedFilters.carcCode);
+      if (appliedFilters.rarcCode) params.set("rarcCode", appliedFilters.rarcCode);
+      params.set("showContractualAdjustments", String(appliedFilters.showContractualAdjustments));
+      params.set("showPatientResponsibility", String(appliedFilters.showPatientResponsibility));
+      const res = await fetch(`/api/denials/summary?${params.toString()}`, { credentials: "include" });
+      if (!res.ok) throw new Error("Failed to fetch summary");
+      return res.json();
+    },
+  });
+
+  const { data: denialsData, isLoading: denialsLoading } = useQuery<{
+    data: ChargeReportData[];
+    total: number;
+    page: number;
+    pageSize: number;
+  }>({
+    queryKey: ["/api/denials/search", appliedFilters, page],
+    queryFn: async () => {
+      const res = await fetch(`/api/denials/search?${buildQueryString(appliedFilters, page)}`, { credentials: "include" });
+      if (!res.ok) throw new Error("Failed to fetch denials");
+      return res.json();
+    },
+  });
+
+  const { data: payers } = useQuery<string[]>({
+    queryKey: ["/api/payers"],
+  });
+
+  const { data: carcs } = useQuery<{ carcCode: string; description: string }[]>({
+    queryKey: ["/api/carc"],
+  });
+
+  const { data: rarcs } = useQuery<{ rarcCode: string; description: string }[]>({
+    queryKey: ["/api/rarc"],
+  });
+
+  const handleApplyFilters = () => {
+    setAppliedFilters({ ...filters });
+    setPage(1);
+  };
+
+  const handleClearFilters = () => {
+    setFilters(initialFilters);
+    setAppliedFilters(initialFilters);
+    setPage(1);
+  };
+
+  const totalPages = Math.ceil((denialsData?.total || 0) / pageSize);
+
+  const formatCurrency = (value: number) => {
+    return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(value);
+  };
+
+  const getAgingBadgeVariant = (aging: string | null) => {
+    if (!aging) return "secondary";
+    if (aging.includes("0-30")) return "default";
+    if (aging.includes("31-60")) return "secondary";
+    if (aging.includes("61-90")) return "outline";
+    return "destructive";
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex justify-between items-center">
+        <div>
+          <h1 className="text-3xl font-bold tracking-tight">Denials Workbench</h1>
+          <p className="text-muted-foreground mt-1">Track, analyze, and resolve claim denials</p>
+        </div>
+      </div>
+
+      {/* Summary Cards */}
+      <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-6 gap-4">
+        <Card className="bg-gradient-to-br from-red-50 to-red-100 dark:from-red-950/20 dark:to-red-900/20 border-red-200 dark:border-red-800">
+          <CardContent className="pt-4">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-medium text-muted-foreground">Actual Denials</p>
+              <AlertTriangle className="h-4 w-4 text-red-500" />
+            </div>
+            <p className="text-2xl font-bold mt-1" data-testid="stat-actual-denials">
+              {summary?.actualDenials.count || 0}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {formatCurrency(summary?.actualDenials.amount || 0)}
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="pt-4">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-medium text-muted-foreground">Patient Resp</p>
+              <Badge variant="outline" className="text-xs">PR</Badge>
+            </div>
+            <p className="text-2xl font-bold mt-1" data-testid="stat-patient-resp">
+              {summary?.patientResponsibility.count || 0}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {formatCurrency(summary?.patientResponsibility.amount || 0)}
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="pt-4">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-medium text-muted-foreground">Denial Rate</p>
+              <TrendingUp className="h-4 w-4 text-muted-foreground" />
+            </div>
+            <p className="text-2xl font-bold mt-1" data-testid="stat-denial-rate">
+              {summary?.denialRate || 0}%
+            </p>
+            <p className="text-xs text-muted-foreground">Of total claims</p>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="pt-4">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-medium text-muted-foreground">Avg Resolution Days</p>
+              <Clock className="h-4 w-4 text-muted-foreground" />
+            </div>
+            <p className="text-2xl font-bold mt-1" data-testid="stat-avg-days">
+              {summary?.avgResolutionDays || 0}
+            </p>
+            <p className="text-xs text-muted-foreground">Days to resolve</p>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="pt-4">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-medium text-muted-foreground">Top Denial Reason</p>
+              <FileWarning className="h-4 w-4 text-muted-foreground" />
+            </div>
+            <p className="text-lg font-bold mt-1 truncate" data-testid="stat-top-reason">
+              {summary?.topDenialReason?.code || "-"}
+            </p>
+            <p className="text-xs text-muted-foreground truncate">
+              {summary?.topDenialReason?.description?.substring(0, 30) || "Most common issue"}
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="pt-4">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-medium text-muted-foreground">Pending Review</p>
+              <RefreshCcw className="h-4 w-4 text-muted-foreground" />
+            </div>
+            <p className="text-2xl font-bold mt-1" data-testid="stat-pending-review">
+              {summary?.pendingReview || 0}
+            </p>
+            <p className="text-xs text-muted-foreground">Require attention</p>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Advanced Filters */}
+      <Card>
+        <CardHeader className="pb-4">
+          <div className="flex items-center gap-2">
+            <Filter className="h-4 w-4" />
+            <CardTitle className="text-lg">Advanced Filters</CardTitle>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
+            <div className="lg:col-span-1">
+              <div className="relative">
+                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                <Input
+                  placeholder="Search by claim ID, patient, or CARC/RARC..."
+                  className="pl-9"
+                  value={filters.search}
+                  onChange={(e) => setFilters({ ...filters, search: e.target.value })}
+                  data-testid="input-search"
+                />
+              </div>
+            </div>
+
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button variant="outline" className="w-full justify-start text-left font-normal" data-testid="button-from-date">
+                  <Calendar className="mr-2 h-4 w-4" />
+                  {filters.fromDate ? format(filters.fromDate, "PP") : "From Date"}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent className="w-auto p-0">
+                <CalendarComponent
+                  mode="single"
+                  selected={filters.fromDate}
+                  onSelect={(date) => setFilters({ ...filters, fromDate: date })}
+                  initialFocus
+                />
+              </PopoverContent>
+            </Popover>
+
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button variant="outline" className="w-full justify-start text-left font-normal" data-testid="button-to-date">
+                  <Calendar className="mr-2 h-4 w-4" />
+                  {filters.toDate ? format(filters.toDate, "PP") : "To Date"}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent className="w-auto p-0">
+                <CalendarComponent
+                  mode="single"
+                  selected={filters.toDate}
+                  onSelect={(date) => setFilters({ ...filters, toDate: date })}
+                  initialFocus
+                />
+              </PopoverContent>
+            </Popover>
+
+            <Select value={filters.payer} onValueChange={(v) => setFilters({ ...filters, payer: v === "all" ? "" : v })}>
+              <SelectTrigger data-testid="select-payer">
+                <SelectValue placeholder="All Payers" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Payers</SelectItem>
+                {payers?.map((p) => (
+                  <SelectItem key={p} value={p}>{p}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <Select value={filters.status} onValueChange={(v) => setFilters({ ...filters, status: v === "all" ? "" : v })}>
+              <SelectTrigger data-testid="select-status">
+                <SelectValue placeholder="All Statuses" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Statuses</SelectItem>
+                {STATUS_OPTIONS.map((s) => (
+                  <SelectItem key={s} value={s}>{s}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
+            <Select value={filters.severity} onValueChange={(v) => setFilters({ ...filters, severity: v === "all" ? "" : v })}>
+              <SelectTrigger data-testid="select-severity">
+                <SelectValue placeholder="All Severities" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Severities</SelectItem>
+                {SEVERITY_OPTIONS.map((s) => (
+                  <SelectItem key={s} value={s}>{s}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <Select value={filters.carcCode} onValueChange={(v) => setFilters({ ...filters, carcCode: v === "all" ? "" : v })}>
+              <SelectTrigger data-testid="select-carc">
+                <SelectValue placeholder="CARC Code" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All CARC Codes</SelectItem>
+                {carcs?.map((c) => (
+                  <SelectItem key={c.carcCode} value={c.carcCode}>
+                    {c.carcCode} - {c.description?.substring(0, 30)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <Select value={filters.rarcCode} onValueChange={(v) => setFilters({ ...filters, rarcCode: v === "all" ? "" : v })}>
+              <SelectTrigger data-testid="select-rarc">
+                <SelectValue placeholder="RARC Code" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All RARC Codes</SelectItem>
+                {rarcs?.map((r) => (
+                  <SelectItem key={r.rarcCode} value={r.rarcCode}>
+                    {r.rarcCode} - {r.description?.substring(0, 30)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <div className="flex items-center space-x-2">
+              <Switch
+                id="co45"
+                checked={filters.showContractualAdjustments}
+                onCheckedChange={(checked) => setFilters({ ...filters, showContractualAdjustments: checked })}
+                data-testid="switch-co45"
+              />
+              <Label htmlFor="co45" className="text-sm">
+                <Badge variant="outline" className="mr-1">CO-45</Badge>
+                Show Contractual Adjustments
+              </Label>
+            </div>
+
+            <div className="flex items-center space-x-2">
+              <Switch
+                id="pr"
+                checked={filters.showPatientResponsibility}
+                onCheckedChange={(checked) => setFilters({ ...filters, showPatientResponsibility: checked })}
+                data-testid="switch-pr"
+              />
+              <Label htmlFor="pr" className="text-sm">
+                <Badge variant="outline" className="mr-1">PR</Badge>
+                Show Patient Responsibility
+              </Label>
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={handleClearFilters} data-testid="button-clear-filters">
+              <X className="mr-2 h-4 w-4" />
+              Clear Filters
+            </Button>
+            <Button onClick={handleApplyFilters} data-testid="button-apply-filters">
+              Apply Filters
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Denied Claims Table */}
+      <Card>
+        <CardHeader className="pb-4">
+          <div className="flex items-center justify-between">
+            <CardTitle>Denied Claims ({denialsData?.total || 0} total)</CardTitle>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {denialsLoading ? (
+            <div className="flex justify-center py-8">
+              <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+            </div>
+          ) : denialsData?.data.length === 0 ? (
+            <div className="text-center py-8 text-muted-foreground">
+              <FileWarning className="h-12 w-12 mx-auto mb-4 opacity-50" />
+              <p>No denied claims found matching your filters.</p>
+            </div>
+          ) : (
+            <>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Claim ID</TableHead>
+                    <TableHead>Patient</TableHead>
+                    <TableHead>Payer</TableHead>
+                    <TableHead>Service Date</TableHead>
+                    <TableHead className="text-right">Amount</TableHead>
+                    <TableHead>Adj Codes</TableHead>
+                    <TableHead>Denial Bucket</TableHead>
+                    <TableHead>Days</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead>Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {denialsData?.data.map((denial) => (
+                    <TableRow key={denial.id} data-testid={`row-denial-${denial.id}`}>
+                      <TableCell className="font-medium">{denial.claimId || "-"}</TableCell>
+                      <TableCell>{denial.patientName || "-"}</TableCell>
+                      <TableCell className="max-w-[150px] truncate">{denial.insuranceCompanyName || "-"}</TableCell>
+                      <TableCell>{denial.dosDate || "-"}</TableCell>
+                      <TableCell className="text-right font-medium text-red-600">
+                        {formatCurrency(parseFloat(denial.denialAmount?.toString() || "0"))}
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex flex-wrap gap-1">
+                          {denial.reasonCode1 && (
+                            <Badge variant="secondary" className="text-xs">{denial.reasonCode1}</Badge>
+                          )}
+                          {denial.remarkCode1 && (
+                            <Badge variant="outline" className="text-xs">{denial.remarkCode1}</Badge>
+                          )}
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={getAgingBadgeVariant(denial.aging)}>{denial.aging || "-"}</Badge>
+                      </TableCell>
+                      <TableCell>
+                        {denial.aging?.match(/(\d+)/)?.[1] || "-"}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={denial.claimStatus === "Denied" ? "destructive" : "secondary"}>
+                          {denial.claimStatus || "Unknown"}
+                        </Badge>
+                      </TableCell>
+                      <TableCell>
+                        <Link href={`/charges/${denial.id}`}>
+                          <Button variant="ghost" size="sm" data-testid={`button-view-${denial.id}`}>
+                            <Eye className="h-4 w-4 mr-1" />
+                            View
+                          </Button>
+                        </Link>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+
+              {/* Pagination */}
+              {totalPages > 1 && (
+                <div className="flex items-center justify-between mt-4">
+                  <p className="text-sm text-muted-foreground">
+                    Showing {((page - 1) * pageSize) + 1} to {Math.min(page * pageSize, denialsData?.total || 0)} of {denialsData?.total || 0} results
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                      disabled={page === 1}
+                      data-testid="button-prev-page"
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                      Previous
+                    </Button>
+                    <span className="text-sm">
+                      Page {page} of {totalPages}
+                    </span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                      disabled={page === totalPages}
+                      data-testid="button-next-page"
+                    >
+                      Next
+                      <ChevronRight className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

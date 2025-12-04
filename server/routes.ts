@@ -528,6 +528,66 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // =============================================
+  // Denials Workbench Routes (Summary & Search)
+  // =============================================
+  app.get('/api/denials/summary', isAuthenticated, async (req, res) => {
+    try {
+      const filters = {
+        fromDate: req.query.fromDate as string,
+        toDate: req.query.toDate as string,
+        payer: req.query.payer as string,
+        status: req.query.status as string,
+        severity: req.query.severity as string,
+        carcCode: req.query.carcCode as string,
+        rarcCode: req.query.rarcCode as string,
+        showContractualAdjustments: req.query.showContractualAdjustments === 'true',
+        showPatientResponsibility: req.query.showPatientResponsibility === 'true',
+      };
+      const summary = await storage.getDenialsSummary(filters);
+      res.json(summary);
+    } catch (error) {
+      console.error("Error fetching denials summary:", error);
+      res.status(500).json({ message: "Failed to fetch denials summary" });
+    }
+  });
+
+  app.get('/api/denials/search', isAuthenticated, async (req, res) => {
+    try {
+      const filters = {
+        search: req.query.search as string,
+        fromDate: req.query.fromDate as string,
+        toDate: req.query.toDate as string,
+        payer: req.query.payer as string,
+        status: req.query.status as string,
+        severity: req.query.severity as string,
+        carcCode: req.query.carcCode as string,
+        rarcCode: req.query.rarcCode as string,
+        showContractualAdjustments: req.query.showContractualAdjustments === 'true',
+        showPatientResponsibility: req.query.showPatientResponsibility === 'true',
+        page: parseInt(req.query.page as string) || 1,
+        pageSize: parseInt(req.query.pageSize as string) || 20,
+      };
+      const results = await storage.searchDenials(filters);
+      res.json(results);
+    } catch (error) {
+      console.error("Error searching denials:", error);
+      res.status(500).json({ message: "Failed to search denials" });
+    }
+  });
+
+  // Get unique payers for filter dropdown
+  app.get('/api/payers', isAuthenticated, async (req, res) => {
+    try {
+      const charges = await storage.getAllCharges();
+      const payers = [...new Set(charges.map(c => c.insuranceCompanyName).filter(Boolean))].sort();
+      res.json(payers);
+    } catch (error) {
+      console.error("Error fetching payers:", error);
+      res.status(500).json({ message: "Failed to fetch payers" });
+    }
+  });
+
   const httpServer = createServer(app);
   return httpServer;
 }

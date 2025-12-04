@@ -8,6 +8,8 @@ import NotFound from "@/pages/not-found";
 import Dashboard from "@/pages/dashboard";
 import ChargesPage from "@/pages/charges";
 import ChargeDetailsPage from "@/pages/charge-details";
+import DenialsPage from "@/pages/denials";
+import CarcRarcPage from "@/pages/carc-rarc";
 import UsersPage from "@/pages/users";
 import SettingsPage from "@/pages/settings";
 import Landing from "@/pages/landing";
@@ -38,6 +40,8 @@ function Router() {
         <Route path="/" component={Dashboard} />
         <Route path="/charges" component={ChargesPage} />
         <Route path="/charges/:id" component={ChargeDetailsPage} />
+        <Route path="/denials" component={DenialsPage} />
+        <Route path="/carc-rarc" component={CarcRarcPage} />
         <Route path="/users" component={UsersPage} />
         <Route path="/settings" component={SettingsPage} />
         <Route component={NotFound} />
