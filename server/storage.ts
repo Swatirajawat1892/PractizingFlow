@@ -9,6 +9,7 @@ import {
   carcRarcLlmCache,
   carcGroupRule,
   denialLlmHistory,
+  llmSettings,
   type User,
   type UpsertUser,
   type ChargeReportData,
@@ -27,6 +28,8 @@ import {
   type InsertCarcGroupRule,
   type DenialLlmHistory,
   type InsertDenialLlmHistory,
+  type LlmSettings,
+  type InsertLlmSettings,
 } from "@shared/schema";
 import { db } from "./db";
 import { eq, desc, and, or, like, sql, asc, notLike, isNull } from "drizzle-orm";
@@ -108,6 +111,10 @@ export interface IStorage {
     page: number;
     pageSize: number;
   }>;
+
+  // LLM Settings operations
+  getLlmSettings(): Promise<LlmSettings | undefined>;
+  updateLlmSettings(data: Partial<InsertLlmSettings>): Promise<LlmSettings>;
 }
 
 // Types for denial filtering
@@ -574,6 +581,29 @@ export class DatabaseStorage implements IStorage {
       .offset(offset);
     
     return { data, total, page, pageSize };
+  }
+
+  // LLM Settings operations
+  async getLlmSettings(): Promise<LlmSettings | undefined> {
+    const [settings] = await db.select().from(llmSettings).where(eq(llmSettings.isActive, true)).limit(1);
+    return settings;
+  }
+
+  async updateLlmSettings(data: Partial<InsertLlmSettings>): Promise<LlmSettings> {
+    const existing = await this.getLlmSettings();
+    
+    if (existing) {
+      const [updated] = await db.update(llmSettings)
+        .set({ ...data, updatedAt: new Date() })
+        .where(eq(llmSettings.id, existing.id))
+        .returning();
+      return updated;
+    } else {
+      const [created] = await db.insert(llmSettings)
+        .values({ ...data, isActive: true })
+        .returning();
+      return created;
+    }
   }
 }
 
