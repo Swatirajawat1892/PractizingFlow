@@ -1,22 +1,31 @@
-import { useState, useEffect } from "react";
-import { generateMockData, ChargeData } from "@/lib/mockData";
+import { useQuery } from "@tanstack/react-query";
+import type { ChargeReportData } from "@shared/schema";
 import { StatsCard } from "@/components/dashboard/StatsCard";
 import { DenialCharts } from "@/components/dashboard/DenialCharts";
 import { DenialTable } from "@/components/dashboard/DenialTable";
 import { Activity, DollarSign, FileWarning, TrendingUp } from "lucide-react";
 
 export default function Dashboard() {
-  const [data, setData] = useState<ChargeData[]>([]);
-
-  useEffect(() => {
-    setData(generateMockData(100));
-  }, []);
+  const { data = [], isLoading } = useQuery<ChargeReportData[]>({
+    queryKey: ["/api/charges"],
+  });
 
   // Calculate stats
-  const totalCharges = data.reduce((sum, item) => sum + item.ChargeAmount, 0);
-  const totalDenials = data.reduce((sum, item) => sum + item.DenialAmount, 0);
+  const totalCharges = data.reduce((sum, item) => sum + Number(item.chargeAmount || 0), 0);
+  const totalDenials = data.reduce((sum, item) => sum + Number(item.denialAmount || 0), 0);
   const denialRate = totalCharges > 0 ? (totalDenials / totalCharges) * 100 : 0;
-  const deniedCount = data.filter(d => d.Denial === "Yes").length;
+  const deniedCount = data.filter(d => d.denial === "Yes").length;
+
+  if (isLoading) {
+    return (
+      <div className="flex items-center justify-center min-h-[400px]">
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary mx-auto mb-4"></div>
+          <p className="text-muted-foreground">Loading dashboard...</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-background p-8 font-sans">

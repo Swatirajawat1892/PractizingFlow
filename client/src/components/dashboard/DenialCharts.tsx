@@ -20,11 +20,11 @@ interface DenialChartProps {
 
 export function DenialCharts({ data }: DenialChartProps) {
   // Process data for charts
-  const denials = data.filter(d => d.Denial === "Yes");
+  const denials = data.filter(d => d.denial === "Yes");
 
   // 1. Denials by Reason Code
   const reasonCounts = denials.reduce((acc, curr) => {
-    const code = curr.ReasonCode1 || "Unknown";
+    const code = curr.reasonCode1 || "Unknown";
     acc[code] = (acc[code] || 0) + 1;
     return acc;
   }, {} as Record<string, number>);
@@ -36,8 +36,8 @@ export function DenialCharts({ data }: DenialChartProps) {
 
   // 2. Denials by Payer
   const payerCounts = denials.reduce((acc, curr) => {
-    const payer = curr.InsuranceCompanyName || "Unknown";
-    acc[payer] = (acc[payer] || 0) + curr.DenialAmount;
+    const payer = curr.insuranceCompanyName || "Unknown";
+    acc[payer] = (acc[payer] || 0) + Number(curr.denialAmount || 0);
     return acc;
   }, {} as Record<string, number>);
 

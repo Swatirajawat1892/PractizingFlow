@@ -1,22 +1,6 @@
-export interface ChargeData {
-  Id: number;
-  ChargePostDate: string;
-  DosDate: string;
-  CptCode: string;
-  Description: string;
-  ChargeAmount: number;
-  Payment: number;
-  Adjustment: number;
-  DueAmount: number;
-  Denial: string; // "Yes" or "No"
-  DenialAmount: number;
-  InsuranceCompanyName: string;
-  ReasonCode1: string;
-  ReasonCodeDescription: string;
-  RemarkCodes: string;
-  ClaimStatus: string;
-  PatientName: string;
-}
+import type { ChargeReportData } from "@shared/schema";
+
+export type ChargeData = ChargeReportData;
 
 const INSURANCE_COMPANIES = [
   "Blue Cross Blue Shield",

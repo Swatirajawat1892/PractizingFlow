@@ -21,9 +21,9 @@ export function DenialTable({ data }: DenialTableProps) {
   const [searchTerm, setSearchTerm] = useState("");
 
   const filteredData = data.filter(item => 
-    item.PatientName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    item.InsuranceCompanyName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    item.ReasonCode1.toLowerCase().includes(searchTerm.toLowerCase())
+    (item.patientName || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
+    (item.insuranceCompanyName || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
+    (item.reasonCode1 || "").toLowerCase().includes(searchTerm.toLowerCase())
   );
 
   return (
@@ -57,25 +57,25 @@ export function DenialTable({ data }: DenialTableProps) {
             </TableHeader>
             <TableBody>
               {filteredData.slice(0, 10).map((row) => (
-                <TableRow key={row.Id}>
-                  <TableCell className="font-medium">#{row.Id}</TableCell>
-                  <TableCell>{row.PatientName}</TableCell>
-                  <TableCell>{row.DosDate}</TableCell>
-                  <TableCell>{row.InsuranceCompanyName}</TableCell>
-                  <TableCell><Badge variant="outline" className="font-mono text-xs">{row.CptCode}</Badge></TableCell>
-                  <TableCell>${row.ChargeAmount.toFixed(2)}</TableCell>
+                <TableRow key={row.id}>
+                  <TableCell className="font-medium">#{row.id}</TableCell>
+                  <TableCell>{row.patientName || "-"}</TableCell>
+                  <TableCell>{row.dosDate || "-"}</TableCell>
+                  <TableCell>{row.insuranceCompanyName || "-"}</TableCell>
+                  <TableCell><Badge variant="outline" className="font-mono text-xs">{row.cptCode || "-"}</Badge></TableCell>
+                  <TableCell>${Number(row.chargeAmount || 0).toFixed(2)}</TableCell>
                   <TableCell>
-                    {row.Denial === "Yes" ? (
+                    {row.denial === "Yes" ? (
                       <Badge variant="destructive" className="bg-red-100 text-red-700 hover:bg-red-200 border-red-200 shadow-none">Denied</Badge>
                     ) : (
                       <Badge variant="default" className="bg-green-100 text-green-700 hover:bg-green-200 border-green-200 shadow-none">Paid</Badge>
                     )}
                   </TableCell>
-                  <TableCell className="max-w-[200px] truncate text-xs text-muted-foreground" title={row.ReasonCodeDescription}>
-                    {row.ReasonCode1 ? (
+                  <TableCell className="max-w-[200px] truncate text-xs text-muted-foreground" title={row.reasonCodeDescription || undefined}>
+                    {row.reasonCode1 ? (
                       <span className="flex flex-col">
-                        <span className="font-medium text-foreground">{row.ReasonCode1}</span>
-                        <span className="truncate">{row.ReasonCodeDescription}</span>
+                        <span className="font-medium text-foreground">{row.reasonCode1}</span>
+                        <span className="truncate">{row.reasonCodeDescription || "-"}</span>
                       </span>
                     ) : "-"}
                   </TableCell>
