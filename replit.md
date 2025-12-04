@@ -1,0 +1,136 @@
+# DenialFlow - Medical Denial Management System
+
+## Overview
+
+DenialFlow is an AI-powered medical denial management and analytics platform designed to streamline revenue cycle management for healthcare organizations. The application provides real-time insights into claim denials, financial impact tracking, and intelligent denial identification based on CARC (Claim Adjustment Reason Code) and RARC (Remittance Advice Remark Code) standards.
+
+The system enables healthcare administrators and analysts to track denial rates, identify trends, monitor patient cases, and manage user permissions across teams. Built as a full-stack web application, it combines a modern React frontend with an Express backend and PostgreSQL database.
+
+## User Preferences
+
+Preferred communication style: Simple, everyday language.
+
+## System Architecture
+
+### Frontend Architecture
+
+**Framework & Build System**
+- React 18 with TypeScript for type-safe component development
+- Vite as the build tool and development server for fast HMR (Hot Module Replacement)
+- Wouter for client-side routing (lightweight alternative to React Router)
+- TanStack Query (React Query) for server state management, caching, and data synchronization
+
+**UI Component Library**
+- Radix UI primitives for accessible, unstyled components (dialogs, dropdowns, menus, etc.)
+- shadcn/ui design system with "new-york" style variant
+- Tailwind CSS v4 for utility-first styling with CSS variables for theming
+- Recharts for data visualization (bar charts, pie charts for denial analytics)
+
+**State Management Approach**
+- Server state handled by TanStack Query with aggressive caching (staleTime: Infinity)
+- Component-level state with React hooks (useState, useEffect)
+- Authentication state managed through custom useAuth hook
+- No global client state management library (Redux/Zustand) - relying on React Query for server state
+
+**Key Design Decisions**
+- Custom meta images plugin for Open Graph tags on Replit deployments
+- Path aliases configured for clean imports (@/, @shared/, @assets/)
+- Error boundary integration with Replit's runtime error modal plugin
+- Mobile-responsive design with breakpoint utilities
+
+### Backend Architecture
+
+**Server Framework**
+- Express.js as the web server framework
+- TypeScript throughout for type safety
+- ESM (ES Modules) instead of CommonJS for modern JavaScript support
+
+**API Design Pattern**
+- RESTful API endpoints under `/api` prefix
+- Resource-based routing (charges, users, auth)
+- Middleware-based request logging with timestamps
+- JSON body parsing with raw body preservation for webhooks
+
+**Authentication & Authorization**
+- OpenID Connect (OIDC) integration with Replit Auth
+- Passport.js for authentication strategy handling
+- Session-based authentication (not JWT tokens)
+- Role-based access control (Admin, Analyst, Viewer roles)
+- Session refresh token handling for long-lived sessions
+
+**Session Management**
+- PostgreSQL-backed session storage using connect-pg-simple
+- 7-day session TTL (Time To Live)
+- HTTP-only, secure cookies for production security
+- Custom session store configuration tied to DATABASE_URL
+
+**Build & Deployment**
+- Custom esbuild-based build script for server bundling
+- Selective dependency bundling (allowlist approach) to reduce cold start times
+- Separate client and server build processes
+- Static file serving from dist/public directory
+
+### Data Storage
+
+**Database Technology**
+- PostgreSQL as the primary relational database
+- Drizzle ORM for type-safe database queries and schema management
+- Connection pooling via node-postgres (pg) for efficient connection reuse
+
+**Schema Design**
+- `sessions` table: Stores Express session data (required for authentication)
+- `users` table: Stores user profiles with Replit OIDC integration (id, email, name, role, timestamps)
+- `charges_report_data` table: Comprehensive medical billing data with 50+ columns including:
+  - Charge and claim information (amounts, dates, CPT codes)
+  - Patient demographics (name, DOB, billing ID)
+  - Insurance/payer details (company name, type)
+  - Denial tracking (denial amount, reason codes, adjustment codes)
+  - Provider and facility information
+  - Aging buckets for receivables management
+
+**Data Migration Strategy**
+- Drizzle Kit for schema migrations (stored in ./migrations directory)
+- Schema defined in TypeScript (shared/schema.ts) and synced to database
+- Push-based deployment with `npm run db:push`
+
+**Key Design Decisions**
+- Normalized schema with nullable fields for flexibility
+- Separate User model from authentication claims (allows local role management)
+- Auto-incrementing integer IDs for charges, UUID for users
+- Date fields for temporal queries and aging calculations
+- Decimal precision for monetary values (19,4 precision)
+
+### External Dependencies
+
+**Authentication Service**
+- Replit OpenID Connect (OIDC) provider
+- Discovery endpoint: `https://replit.com/oidc` (configurable via ISSUER_URL)
+- Required environment variable: REPL_ID for client identification
+- Token refresh mechanism with memoized configuration (1-hour cache)
+
+**Database Service**
+- PostgreSQL database provisioned through Replit
+- Connection via DATABASE_URL environment variable
+- Required for both session storage and application data
+
+**Development Tools (Replit-specific)**
+- @replit/vite-plugin-cartographer: Code navigation and mapping
+- @replit/vite-plugin-dev-banner: Development mode indicator
+- @replit/vite-plugin-runtime-error-modal: Enhanced error reporting
+
+**Environment Variables Required**
+- `DATABASE_URL`: PostgreSQL connection string
+- `SESSION_SECRET`: Secret key for session encryption
+- `ISSUER_URL`: OIDC provider URL (defaults to Replit)
+- `REPL_ID`: Replit application identifier
+- `NODE_ENV`: Environment flag (development/production)
+
+**Third-Party Libraries**
+- date-fns: Date manipulation and formatting
+- nanoid: Unique ID generation for cache busting
+- zod: Runtime type validation and schema parsing
+- drizzle-zod: Bridge between Drizzle ORM and Zod schemas
+
+**Optional Integrations**
+- The attached_assets folder contains SQL Server schema definitions, suggesting potential data migration from legacy SQL Server systems
+- Schema indicates healthcare billing system integration (CPT codes, claim IDs, remittance data)
