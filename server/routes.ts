@@ -126,7 +126,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ message: "Charge not found" });
       }
 
-      const charge = await storage.updateCharge(id, req.body);
+      // Convert date strings to Date objects for timestamp fields
+      const updateData = { ...req.body };
+      const timestampFields = ['chargeNoteDate', 'createdDate', 'writeOffRequestDate', 'writeOffRequestModifiedDate', 'createdAt'];
+      for (const field of timestampFields) {
+        if (updateData[field] && typeof updateData[field] === 'string') {
+          updateData[field] = new Date(updateData[field]);
+        }
+      }
+
+      const charge = await storage.updateCharge(id, updateData);
       if (!charge) {
         return res.status(500).json({ message: "Failed to update charge" });
       }

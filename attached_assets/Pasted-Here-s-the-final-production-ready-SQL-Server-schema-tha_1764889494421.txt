@@ -1,0 +1,168 @@
+Here’s the final, production-ready SQL Server schema that fully supports your exact use-case:
+
+Precise CARC + RARC combinations
+One-to-many suggested actions per CARC/RARC pair
+LLM-generated actions stored per denial (so you only call the LLM once)
+Full audit trail, caching, and fast lookup
+Ready for your ChargesReportData table and Replit/Node.js app
+
+SQL-- =============================================
+-- FINAL SCHEMA – CARC / RARC + LLM Action Caching
+-- SQL Server 2016+ | Designed for Denial Management + AI
+-- =============================================
+
+CREATE SCHEMA billing;
+
+-- 1. CARC Master Table
+CREATE TABLE billing.carc (
+    carc_code       VARCHAR(10)   NOT NULL PRIMARY KEY,
+    description     VARCHAR(1000) NOT NULL,
+    is_active       BIT           NOT NULL DEFAULT 1,
+    added_date      DATETIME      NOT NULL DEFAULT GETDATE(),
+    source_version  VARCHAR(50)   NULL
+);
+
+-- 2. RARC Master Table
+CREATE TABLE billing.rarc (
+    rarc_code       VARCHAR(20)   NOT NULL PRIMARY KEY,
+    description     VARCHAR(1000) NOT NULL,
+    is_active       BIT           NOT NULL DEFAULT 1,
+    added_date      DATETIME      NOT NULL DEFAULT GETDATE(),
+    source_version  VARCHAR(50)   NULL
+);
+
+-- 3. Valid CARC + RARC combinations (from X12)
+CREATE TABLE billing.carc_rarc_link (
+    carc_code   VARCHAR(10) NOT NULL REFERENCES billing.carc(carc_code)   ON DELETE CASCADE,
+    rarc_code   VARCHAR(20) NOT NULL REFERENCES billing.rarc(rarc_code)   ON DELETE CASCADE,
+    PRIMARY KEY (carc_code, rarc_code)
+);
+
+-- 4. Static Suggested Actions (your curated list – tied to exact CARC+RARC)
+CREATE TABLE billing.carc_rarc_action (
+    carc_code     VARCHAR(10)   NOT NULL,
+    rarc_code     VARCHAR(20)   NOT NULL,
+    action_order  SMALLINT      NOT NULL CHECK (action_order >= 1),
+    action_text   NVARCHAR(MAX) NOT NULL,
+    is_active     BIT           NOT NULL DEFAULT 1,
+    added_date    DATETIME      NOT NULL DEFAULT GETDATE(),
+    PRIMARY KEY (carc_code, rarc_code, action_order),
+    FOREIGN KEY (carc_code, rarc_code) 
+        REFERENCES billing.carc_rarc_link(carc_code, rarc_code) ON DELETE CASCADE
+);
+
+-- 5. LLM-Generated Actions Cache (this is the magic – call LLM once, save forever)
+CREATE TABLE billing.carc_rarc_llm_cache (
+    carc_code           VARCHAR(10)   NOT NULL,
+    rarc_code           VARCHAR(20)   NOT NULL,
+    llm_model           VARCHAR(100)  NOT NULL,        -- e.g., 'claude-3-5-sonnet', 'gpt-4o'
+    llm_response        NVARCHAR(MAX) NOT NULL,        -- raw LLM answer
+    response_hash       CHAR(64)      NULL,             -- SHA-256 of prompt+response for dedup
+    token_usage         INT           NULL,
+    response_time_ms    INT           NULL,
+    is_preferred        BIT           NOT NULL DEFAULT 0,   -- manually mark best response
+    cached_date         DATETIME      NOT NULL DEFAULT GETDATE(),
+    last_used_date      DATETIME      NULL,
+    usage_count         INT           NOT NULL DEFAULT 0,
+    PRIMARY KEY (carc_code, rarc_code, llm_model),
+    FOREIGN KEY (carc_code, rarc_code) 
+        REFERENCES billing.carc_rarc_link(carc_code, rarc_code) ON DELETE CASCADE
+);
+
+-- 6. Group Rules (CO/PR/PI/OA/CR) – for denial classification
+CREATE TABLE billing.carc_group_rule (
+    group_code     VARCHAR(2)   NOT NULL CHECK (group_code IN ('CO','PR','PI','OA','CR')),
+    carc_code      VARCHAR(10)  NOT NULL,
+    status         VARCHAR(30)  NOT NULL CHECK (status IN ('always_denial','conditional_zero_pay','not_denial')),
+    category       VARCHAR(100) NULL,
+    hint           VARCHAR(1000) NULL,
+    source_version VARCHAR(50)  NULL,
+    added_date     DATETIME     NOT NULL DEFAULT GETDATE(),
+    PRIMARY KEY (group_code, carc_code),
+    FOREIGN KEY (carc_code) REFERENCES billing.carc(carc_code)
+);
+
+-- 7. Link LLM cache hits back to your actual denials (optional but recommended)
+CREATE TABLE billing.denial_llm_history (
+    charge_id           BIGINT        NOT NULL,   -- FK to ChargesReportData.Id
+    carc_code           VARCHAR(10)   NOT NULL,
+    rarc_code           VARCHAR(20)   NOT NULL,
+    llm_model           VARCHAR(100)  NOT NULL,
+    used_static_actions BIT           NOT NULL DEFAULT 0,
+    used_llm_actions    BIT           NOT NULL DEFAULT 0,
+    processed_date      DATETIME      NOT NULL DEFAULT GETDATE(),
+    PRIMARY KEY (charge_id, carc_code, rarc_code),
+    FOREIGN KEY (carc_code, rarc_code, llm_model) 
+        REFERENCES billing.carc_rarc_llm_cache(carc_code, rarc_code, llm_model)
+);
+
+-- =============================================
+-- INDEXES – critical for performance
+-- =============================================
+CREATE INDEX IX_carc_rarc_link_rarc         ON billing.carc_rarc_link(rarc_code);
+CREATE INDEX IX_carc_rarc_action_pair       ON billing.carc_rarc_action(carc_code, rarc_code);
+CREATE INDEX IX_llm_cache_usage             ON billing.carc_rarc_llm_cache(last_used_date DESC, usage_count DESC);
+CREATE INDEX IX_llm_cache_preferred         ON billing.carc_rarc_llm_cache(is_preferred DESC) WHERE is_preferred = 1;
+
+-- =============================================
+-- MASTER VIEW – one-stop shop for UI / API
+-- Returns static actions + best LLM response (preferred or most used)
+-- =============================================
+CREATE OR ALTER VIEW billing.v_denial_actions AS
+SELECT 
+    l.carc_code,
+    c.description                AS carc_description,
+    l.rarc_code,
+    r.description                AS rarc_description,
+    
+    -- Static actions (ordered)
+    STRING_AGG(sa.action_text, CHAR(10) + '- ') WITHIN GROUP (ORDER BY sa.action_order) 
+        AS static_actions,
+    
+    -- Best LLM response (preferred first, then highest usage)
+    llm.llm_model,
+    llm.llm_response            AS llm_actions,
+    llm.is_preferred,
+    llm.usage_count,
+    llm.cached_date,
+    
+    -- Classification
+    g.group_code,
+    g.status                    AS denial_status,
+    g.category                  AS denial_category,
+    g.hint                      AS denial_hint
+
+FROM billing.carc_rarc_link l
+JOIN billing.carc c               ON c.carc_code = l.carc_code
+JOIN billing.rarc r               ON r.rarc_code = l.rarc_code
+LEFT JOIN billing.carc_rarc_action sa 
+       ON sa.carc_code = l.carc_code AND sa.rarc_code = l.rarc_code AND sa.is_active = 1
+LEFT JOIN billing.carc_group_rule g 
+       ON g.carc_code = l.carc_code
+OUTER APPLY (
+    SELECT TOP 1 *
+    FROM billing.carc_rarc_llm_cache llm
+    WHERE llm.carc_code = l.carc_code 
+      AND llm.rarc_code = l.rarc_code
+    ORDER BY llm.is_preferred DESC, llm.usage_count DESC, llm.cached_date DESC
+) llm
+GROUP BY 
+    l.carc_code, c.description, l.rarc_code, r.description,
+    llm.llm_model, llm.llm_response, llm.is_preferred, llm.usage_count, llm.cached_date,
+    g.group_code, g.status, g.category, g.hint;
+How Your App Will Use This (Node.js / Replit Flow)
+text1. User sees denial → CO-16 + M51
+2. Query v_denial_actions → returns:
+   • 3 static actions (your curated list)
+   • Best LLM response (cached, maybe from Claude)
+3. If no LLM response exists → call LLM once → INSERT into carc_rarc_llm_cache
+4. Mark best responses with is_preferred = 1 (manual or auto)
+5. Update usage_count + last_used_date on every hit
+6. Never call LLM again for that exact CARC+RARC+model combo
+This schema is 100% ready for your Replit/Node.js denial management app with LLM integration and zero-repeat calls.
+Let me know and I’ll give you the exact Node.js code that:
+
+Loads your JSON files into these tables
+Calls Claude/GPT-4o only when needed
+Caches responses forever
+Shows static + LLM actions side-by-side in the UI

@@ -1,0 +1,143 @@
+Here is the final, clean, production-ready SQL Server schema specifically designed for CARC + RARC codes + precise suggested actions per CARC/RARC combination — perfect for denial management systems, especially in behavioral health / SUD billing.
+This schema solves the exact problem you had: you can now see exactly which action applies to CO-16 + M51 vs CO-16 + N30, etc.
+SQL-- =============================================
+-- FINAL SCHEMA: CARC / RARC + Actions per Combination
+-- Designed for SQL Server (2016+)
+-- Optimized for denial classification & action tracking
+-- =============================================
+
+-- 1. Schema
+CREATE SCHEMA billing;
+
+-- 2. CARC (Claim Adjustment Reason Code)
+CREATE TABLE billing.carc (
+    carc_code       VARCHAR(10)   NOT NULL PRIMARY KEY,
+    description     VARCHAR(1000) NOT NULL,
+    is_active       BIT           NOT NULL DEFAULT 1,
+    added_date      DATETIME      NOT NULL DEFAULT GETDATE(),
+    source_version  VARCHAR(50)   NULL
+);
+
+-- 3. RARC (Remittance Advice Remark Code)
+CREATE TABLE billing.rarc (
+    rarc_code       VARCHAR(20)   NOT NULL PRIMARY KEY,
+    description     VARCHAR(1000) NOT NULL,
+    is_active       BIT           NOT NULL DEFAULT 1,
+    added_date      DATETIME      NOT NULL DEFAULT GETDATE(),
+    source_version  VARCHAR(50)   NULL
+);
+
+-- 4. Link: Which RARCs can appear with which CARCs
+CREATE TABLE billing.carc_rarc_link (
+    carc_code   VARCHAR(10) NOT NULL REFERENCES billing.carc(carc_code)   ON DELETE CASCADE,
+    rarc_code   VARCHAR(20) NOT NULL REFERENCES billing.rarc(rarc_code)   ON DELETE CASCADE,
+    PRIMARY KEY (carc_code, rarc_code)
+);
+
+-- 5. Suggested Actions — ONE-TO-MANY per CARC + RARC pair
+-- This is the key: actions are tied to the exact combination
+CREATE TABLE billing.carc_rarc_action (
+    carc_code     VARCHAR(10)  NOT NULL,
+    rarc_code     VARCHAR(20)  NOT NULL,
+    action_order  SMALLINT     NOT NULL CHECK (action_order >= 1),
+    action_text   NVARCHAR(MAX) NOT NULL,
+    is_active     BIT          NOT NULL DEFAULT 1,
+    added_date    DATETIME     NOT NULL DEFAULT GETDATE(),
+    PRIMARY KEY (carc_code, rarc_code, action_order),
+    FOREIGN KEY (carc_code, rarc_code) 
+        REFERENCES billing.carc_rarc_link(carc_code, rarc_code) ON DELETE CASCADE
+);
+
+-- 6. Group-Based Denial Classification Rules (CO, PR, PI, OA, CR)
+CREATE TABLE billing.carc_group_rule (
+    group_code     VARCHAR(2)   NOT NULL CHECK (group_code IN ('CO','PR','PI','OA','CR')),
+    carc_code      VARCHAR(10)  NOT NULL,
+    status         VARCHAR(30)  NOT NULL CHECK (status IN ('always_denial','conditional_zero_pay','not_denial')),
+    category       VARCHAR(100) NULL,
+    hint           VARCHAR(1000) NULL,
+    source_version VARCHAR(50)  NULL,
+    added_date     DATETIME     NOT NULL DEFAULT GETDATE(),
+    PRIMARY KEY (group_code, carc_code),
+    FOREIGN KEY (carc_code) REFERENCES billing.carc(carc_code)
+);
+
+-- 7. Optional: Raw JSON import log
+CREATE TABLE billing.raw_carc_import (
+    import_id      BIGINT IDENTITY(1,1) PRIMARY KEY,
+    source_name    VARCHAR(100) NOT NULL,     -- e.g., 'GROK_2025-09-28'
+    imported_at    DATETIME     NOT NULL DEFAULT GETDATE(),
+    record_count   INT          NULL,
+    payload        NVARCHAR(MAX) NULL         -- full JSON if you want to keep it
+);
+
+-- =============================================
+-- INDEXES (for performance on large denial tables)
+-- =============================================
+CREATE INDEX IX_carc_rarc_link_rarc   ON billing.carc_rarc_link(rarc_code);
+CREATE INDEX IX_carc_rarc_action_pair ON billing.carc_rarc_action(carc_code, rarc_code);
+CREATE INDEX IX_carc_group_rule_carc  ON billing.carc_group_rule(carc_code);
+
+-- =============================================
+-- CONVENIENCE VIEW: Full denial info + actions
+-- =============================================
+CREATE OR ALTER VIEW billing.v_denial_carc_rarc_actions AS
+SELECT 
+    l.carc_code,
+    c.description      AS carc_description,
+    l.rarc_code,
+    r.description      AS rarc_description,
+    a.action_order,
+    a.action_text,
+    g.group_code,
+    g.status           AS denial_status,      -- always_denial / conditional_zero_pay / not_denial
+    g.category         AS denial_category,
+    g.hint             AS denial_hint
+FROM billing.carc_rarc_link l
+JOIN billing.carc c           ON c.carc_code = l.carc_code
+JOIN billing.rarc r           ON r.rarc_code = l.rarc_code
+LEFT JOIN billing.carc_rarc_action a 
+       ON a.carc_code = l.carc_code AND a.rarc_code = l.rarc_code
+LEFT JOIN billing.carc_group_rule g 
+       ON g.carc_code = l.carc_code
+WHERE a.is_active = 1 OR a.action_order IS NULL;
+Why This Schema Is Perfect for You
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+FeatureBenefitActions tied to CARC + RARCYou will always know the exact action for CO-16 + M51 vs CO-16 + N30One-to-many actionsEach CARC/RARC pair can have 1 or 10+ actions, ordered properlyGroup rules (CO/PR/PI/OA)Correctly classify as denial vs patient responsibility vs write-offFully normalized + indexedFast lookups even with millions of denial linesEasy to updateJust truncate + reload when X12 releases new codesReady for your ChargesReportDataJoin on ReasonCode1 (e.g., 'CO-16') and RemarkCode1 → get exact actions
+Recommended Columns to Add to Your ChargesReportData (if not already there)
+SQLALTER TABLE dbo.ChargesReportData ADD
+    DenialClassification   VARCHAR(50)  NULL,   -- 'hard_denial', 'soft_denial', 'member_cost_share', 'adjustment'
+    DenialCategory         VARCHAR(100) NULL,
+    DenialHint             VARCHAR(1000) NULL,
+    SuggestedActions       NVARCHAR(MAX) NULL;
