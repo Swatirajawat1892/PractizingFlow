@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useLocation } from "wouter";
 import type { ChargeReportData } from "@shared/schema";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -45,6 +46,7 @@ import { toast } from "@/hooks/use-toast";
 const ITEMS_PER_PAGE_OPTIONS = [10, 25, 50, 100];
 
 export default function ChargesPage() {
+  const [, navigate] = useLocation();
   const [searchTerm, setSearchTerm] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(25);
@@ -84,6 +86,10 @@ export default function ChargesPage() {
   const handleItemsPerPageChange = (value: string) => {
     setItemsPerPage(Number(value));
     setCurrentPage(1);
+  };
+
+  const handleViewDetails = (id: number) => {
+    navigate(`/charges/${id}`);
   };
 
   const handleAction = (action: string, id: number) => {
@@ -244,7 +250,7 @@ export default function ChargesPage() {
                           </DropdownMenuTrigger>
                           <DropdownMenuContent align="end">
                             <DropdownMenuLabel>Actions</DropdownMenuLabel>
-                            <DropdownMenuItem onClick={() => handleAction("View Details", row.id)}>
+                            <DropdownMenuItem onClick={() => handleViewDetails(row.id)}>
                               <Eye className="mr-2 h-4 w-4" />
                               View Details
                             </DropdownMenuItem>

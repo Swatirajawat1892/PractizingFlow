@@ -7,6 +7,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import NotFound from "@/pages/not-found";
 import Dashboard from "@/pages/dashboard";
 import ChargesPage from "@/pages/charges";
+import ChargeDetailsPage from "@/pages/charge-details";
 import UsersPage from "@/pages/users";
 import SettingsPage from "@/pages/settings";
 import Landing from "@/pages/landing";
@@ -36,6 +37,7 @@ function Router() {
       <Switch>
         <Route path="/" component={Dashboard} />
         <Route path="/charges" component={ChargesPage} />
+        <Route path="/charges/:id" component={ChargeDetailsPage} />
         <Route path="/users" component={UsersPage} />
         <Route path="/settings" component={SettingsPage} />
         <Route component={NotFound} />

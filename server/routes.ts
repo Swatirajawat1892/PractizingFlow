@@ -63,6 +63,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  app.get('/api/charges/:id', isAuthenticated, async (req, res) => {
+    try {
+      const id = parseInt(req.params.id);
+      if (isNaN(id)) {
+        return res.status(400).json({ message: "Invalid charge ID" });
+      }
+      const charge = await storage.getChargeById(id);
+      if (!charge) {
+        return res.status(404).json({ message: "Charge not found" });
+      }
+      res.json(charge);
+    } catch (error) {
+      console.error("Error fetching charge:", error);
+      res.status(500).json({ message: "Failed to fetch charge" });
+    }
+  });
+
   app.get('/api/denials', isAuthenticated, async (req, res) => {
     try {
       const denials = await storage.getDenials();
