@@ -629,6 +629,174 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Generate AI recommendations for a denial using configured LLM
+  app.post('/api/llm/generate-actions', isAuthenticated, async (req, res) => {
+    try {
+      const { carcCode, rarcCode, carcDescription, rarcDescription } = req.body;
+      
+      if (!carcCode) {
+        return res.status(400).json({ message: "CARC code is required" });
+      }
+
+      const settings = await storage.getLlmSettings();
+      const apiKey = process.env.LLM_API_KEY;
+      
+      if (!apiKey) {
+        return res.status(400).json({ 
+          message: "LLM API key not configured. Please add LLM_API_KEY to environment secrets." 
+        });
+      }
+      
+      if (!settings) {
+        return res.status(400).json({ 
+          message: "LLM settings not configured. Please configure LLM settings first." 
+        });
+      }
+
+      // Check for existing cached response
+      const existingCache = await storage.getLlmCache(carcCode, rarcCode || 'none');
+      if (existingCache.length > 0) {
+        // Update usage count and return cached response
+        await storage.updateLlmCacheUsage(existingCache[0].id);
+        return res.json({ 
+          response: existingCache[0].llmResponse,
+          cached: true,
+          model: existingCache[0].llmModel
+        });
+      }
+
+      // Build the prompt
+      const systemPrompt = settings.systemPrompt || `You are a medical billing specialist assistant helping healthcare organizations resolve claim denials. When given a CARC and RARC code combination, provide clear, actionable steps to resolve the denial.`;
+      
+      const userPrompt = `Please provide step-by-step action recommendations to resolve a claim denial with the following codes:
+
+CARC Code: ${carcCode}
+${carcDescription ? `CARC Description: ${carcDescription}` : ''}
+
+${rarcCode && rarcCode !== 'none' ? `RARC Code: ${rarcCode}
+${rarcDescription ? `RARC Description: ${rarcDescription}` : ''}` : 'No RARC code provided'}
+
+Please provide:
+1. A brief explanation of what this denial means
+2. 3-5 specific, actionable steps to resolve this denial
+3. Any documentation that may be needed
+4. Typical timeline for resolution
+
+Format your response as clear, numbered steps.`;
+
+      const startTime = Date.now();
+      let llmResponse: string;
+      let tokenUsage: number | undefined;
+
+      // Call the appropriate LLM API
+      if (settings.provider === 'openai') {
+        const response = await fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${apiKey}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            model: settings.model || 'gpt-4o-mini',
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userPrompt }
+            ],
+            temperature: parseFloat(settings.temperature?.toString() || '0.7'),
+            max_tokens: settings.maxTokens || 1000
+          })
+        });
+
+        if (!response.ok) {
+          const error = await response.json();
+          throw new Error(`OpenAI API error: ${error.error?.message || 'Unknown error'}`);
+        }
+
+        const data = await response.json();
+        llmResponse = data.choices[0]?.message?.content || '';
+        tokenUsage = data.usage?.total_tokens;
+
+      } else if (settings.provider === 'anthropic') {
+        const response = await fetch('https://api.anthropic.com/v1/messages', {
+          method: 'POST',
+          headers: {
+            'x-api-key': apiKey,
+            'anthropic-version': '2023-06-01',
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            model: settings.model || 'claude-3-haiku-20240307',
+            max_tokens: settings.maxTokens || 1000,
+            system: systemPrompt,
+            messages: [{ role: 'user', content: userPrompt }]
+          })
+        });
+
+        if (!response.ok) {
+          const error = await response.json();
+          throw new Error(`Anthropic API error: ${error.error?.message || 'Unknown error'}`);
+        }
+
+        const data = await response.json();
+        llmResponse = data.content[0]?.text || '';
+        tokenUsage = data.usage?.input_tokens + data.usage?.output_tokens;
+
+      } else if (settings.provider === 'google') {
+        const response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${settings.model || 'gemini-1.5-flash'}:generateContent?key=${apiKey}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ 
+                parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }]
+              }],
+              generationConfig: {
+                temperature: parseFloat(settings.temperature?.toString() || '0.7'),
+                maxOutputTokens: settings.maxTokens || 1000
+              }
+            })
+          }
+        );
+
+        if (!response.ok) {
+          const error = await response.json();
+          throw new Error(`Google AI API error: ${error.error?.message || 'Unknown error'}`);
+        }
+
+        const data = await response.json();
+        llmResponse = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+
+      } else {
+        throw new Error(`Unknown LLM provider: ${settings.provider}`);
+      }
+
+      const responseTimeMs = Date.now() - startTime;
+
+      // Cache the response
+      await storage.createLlmCache({
+        carcCode,
+        rarcCode: rarcCode || 'none',
+        llmModel: `${settings.provider}/${settings.model}`,
+        llmResponse,
+        tokenUsage,
+        responseTimeMs,
+        isPreferred: false
+      });
+
+      res.json({ 
+        response: llmResponse,
+        cached: false,
+        model: `${settings.provider}/${settings.model}`,
+        responseTimeMs
+      });
+
+    } catch (error: any) {
+      console.error("Error generating LLM actions:", error);
+      res.status(500).json({ message: error.message || "Failed to generate AI recommendations" });
+    }
+  });
+
   // Test LLM connection
   app.post('/api/settings/llm/test', isAuthenticated, async (req, res) => {
     try {

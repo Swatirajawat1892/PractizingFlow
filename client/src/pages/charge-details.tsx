@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useRoute, Link } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import type { ChargeReportData, CarcRarcAction, Carc, Rarc, CarcGroupRule, CarcRarcLlmCache } from "@shared/schema";
@@ -50,8 +50,11 @@ import {
   Loader2,
   Zap,
   ChevronRight,
-  Lightbulb
+  Lightbulb,
+  Bot,
+  Sparkles
 } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { toast } from "@/hooks/use-toast";
 
 function DetailRow({ label, value, className = "" }: { label: string; value: React.ReactNode; className?: string }) {
@@ -132,7 +135,7 @@ export default function ChargeDetailsPage() {
     groupRule: CarcGroupRule | null;
   }
 
-  const { data: denialActions, isLoading: actionsLoading } = useQuery<DenialActionsResponse>({
+  const { data: denialActions, isLoading: actionsLoading, refetch: refetchActions } = useQuery<DenialActionsResponse>({
     queryKey: ["/api/denial-actions", charge?.reasonCode1, charge?.remarkCode1],
     queryFn: async () => {
       const carcCode = charge?.reasonCode1;
@@ -145,6 +148,65 @@ export default function ChargeDetailsPage() {
       return res.json();
     },
     enabled: !!charge?.reasonCode1 && charge?.denial === "Yes",
+  });
+
+  // State for AI-generated recommendations
+  const [aiResponse, setAiResponse] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+
+  // Initialize aiResponse from cached data when denial actions load
+  useEffect(() => {
+    if (denialActions?.llmCache?.llmResponse && !aiResponse) {
+      setAiResponse(denialActions.llmCache.llmResponse);
+    }
+  }, [denialActions?.llmCache]);
+
+  // Mutation for generating AI recommendations
+  const generateAiMutation = useMutation({
+    mutationFn: async () => {
+      setAiError(null);
+      const res = await fetch('/api/llm/generate-actions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          carcCode: charge?.reasonCode1,
+          rarcCode: charge?.remarkCode1,
+          carcDescription: denialActions?.carcInfo?.description,
+          rarcDescription: denialActions?.rarcInfo?.description,
+        }),
+      });
+      if (!res.ok) {
+        const error = await res.json();
+        throw new Error(error.message || 'Failed to generate AI recommendations');
+      }
+      return res.json();
+    },
+    onSuccess: (data) => {
+      setAiResponse(data.response);
+      if (data.cached) {
+        toast({
+          title: "Cached Response",
+          description: `Retrieved previously generated recommendations from ${data.model || 'AI cache'}.`,
+        });
+      } else {
+        const timeInfo = data.responseTimeMs ? ` in ${data.responseTimeMs}ms` : '';
+        toast({
+          title: "AI Recommendations Generated",
+          description: `Generated${timeInfo} using ${data.model || 'AI'}`,
+        });
+      }
+      // Refetch to update the llmCache in denialActions
+      refetchActions();
+    },
+    onError: (error: Error) => {
+      setAiError(error.message);
+      toast({
+        title: "Error",
+        description: error.message,
+        variant: "destructive",
+      });
+    },
   });
 
   const updateChargeMutation = useMutation({
@@ -647,14 +709,136 @@ export default function ChargeDetailsPage() {
                         <p className="text-sm text-amber-700">{denialActions.groupRule.groupDescription}</p>
                       </div>
                     )}
+                    
+                    {/* AI Recommendations Section */}
+                    {(aiResponse || denialActions.llmCache) && (
+                      <>
+                        <Separator className="my-4" />
+                        <div className="space-y-3">
+                          <p className="text-sm font-medium text-purple-800 flex items-center gap-2">
+                            <Bot className="h-4 w-4" />
+                            AI-Generated Recommendations
+                            {denialActions.llmCache && (
+                              <Badge variant="secondary" className="text-xs ml-2">
+                                {denialActions.llmCache.llmModel}
+                              </Badge>
+                            )}
+                          </p>
+                          <div className="p-4 bg-purple-50 rounded-lg border border-purple-200">
+                            <div className="prose prose-sm max-w-none text-purple-900 whitespace-pre-wrap">
+                              {aiResponse || denialActions.llmCache?.llmResponse}
+                            </div>
+                          </div>
+                        </div>
+                      </>
+                    )}
+
+                    {/* Generate AI Button when no AI response yet */}
+                    {!aiResponse && !denialActions.llmCache && (
+                      <div className="pt-4">
+                        <Button
+                          variant="outline"
+                          className="w-full gap-2 border-purple-300 text-purple-700 hover:bg-purple-50"
+                          onClick={() => generateAiMutation.mutate()}
+                          disabled={generateAiMutation.isPending}
+                          data-testid="button-generate-ai"
+                        >
+                          {generateAiMutation.isPending ? (
+                            <>
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                              Generating AI Recommendations...
+                            </>
+                          ) : (
+                            <>
+                              <Sparkles className="h-4 w-4" />
+                              Generate AI Recommendations
+                            </>
+                          )}
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 ) : (
-                  <div className="text-center py-6">
-                    <Lightbulb className="h-12 w-12 mx-auto text-muted-foreground/50 mb-3" />
-                    <p className="text-muted-foreground">No specific actions found for this denial code combination.</p>
-                    <p className="text-sm text-muted-foreground mt-1">
-                      You can add recommended actions in the <Link href="/carc-rarc" className="text-blue-600 hover:underline">CARC/RARC Master</Link> page.
-                    </p>
+                  <div className="space-y-4">
+                    {/* Show CARC/RARC info even when no static actions */}
+                    {denialActions?.carcInfo && (
+                      <div className="p-3 bg-white rounded-lg border">
+                        <div className="flex items-center gap-2 mb-1">
+                          <Badge variant="outline" className="font-mono">{denialActions.carcInfo.carcCode}</Badge>
+                          <span className="text-xs text-muted-foreground">CARC Code</span>
+                        </div>
+                        <p className="text-sm">{denialActions.carcInfo.description}</p>
+                      </div>
+                    )}
+                    {denialActions?.rarcInfo && (
+                      <div className="p-3 bg-white rounded-lg border">
+                        <div className="flex items-center gap-2 mb-1">
+                          <Badge variant="outline" className="font-mono">{denialActions.rarcInfo.rarcCode}</Badge>
+                          <span className="text-xs text-muted-foreground">RARC Code</span>
+                        </div>
+                        <p className="text-sm">{denialActions.rarcInfo.description}</p>
+                      </div>
+                    )}
+
+                    {/* Show AI response if available */}
+                    {(aiResponse || denialActions?.llmCache) ? (
+                      <div className="space-y-3">
+                        <Separator className="my-4" />
+                        <p className="text-sm font-medium text-purple-800 flex items-center gap-2">
+                          <Bot className="h-4 w-4" />
+                          AI-Generated Recommendations
+                          {denialActions?.llmCache && (
+                            <Badge variant="secondary" className="text-xs ml-2">
+                              {denialActions.llmCache.llmModel}
+                            </Badge>
+                          )}
+                        </p>
+                        <div className="p-4 bg-purple-50 rounded-lg border border-purple-200">
+                          <div className="prose prose-sm max-w-none text-purple-900 whitespace-pre-wrap">
+                            {aiResponse || denialActions?.llmCache?.llmResponse}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="text-center py-4">
+                          <Lightbulb className="h-10 w-10 mx-auto text-muted-foreground/50 mb-2" />
+                          <p className="text-muted-foreground text-sm">No predefined actions found for this denial code.</p>
+                        </div>
+
+                        {/* Error message */}
+                        {aiError && (
+                          <Alert variant="destructive">
+                            <AlertDescription>{aiError}</AlertDescription>
+                          </Alert>
+                        )}
+
+                        {/* Generate AI Recommendations Button */}
+                        <Button
+                          variant="default"
+                          className="w-full gap-2 bg-purple-600 hover:bg-purple-700"
+                          onClick={() => generateAiMutation.mutate()}
+                          disabled={generateAiMutation.isPending}
+                          data-testid="button-generate-ai"
+                        >
+                          {generateAiMutation.isPending ? (
+                            <>
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                              Generating AI Recommendations...
+                            </>
+                          ) : (
+                            <>
+                              <Sparkles className="h-4 w-4" />
+                              Generate AI Recommendations
+                            </>
+                          )}
+                        </Button>
+
+                        <p className="text-xs text-center text-muted-foreground">
+                          Or add manual actions in the <Link href="/carc-rarc" className="text-blue-600 hover:underline">CARC/RARC Master</Link> page.
+                        </p>
+                      </>
+                    )}
                   </div>
                 )}
               </CardContent>
