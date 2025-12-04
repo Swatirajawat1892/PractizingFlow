@@ -138,6 +138,14 @@ Preferred communication style: Simple, everyday language.
 - zod: Runtime type validation and schema parsing
 - drizzle-zod: Bridge between Drizzle ORM and Zod schemas
 
+**LLM Integration**
+- Supports multiple AI providers: OpenAI, Anthropic, Google
+- Configurable models per provider with temperature and max token controls
+- Custom system prompts for denial resolution recommendations
+- API key stored securely in environment secrets (LLM_API_KEY)
+- Response caching in `carc_rarc_llm_cache` table to minimize API costs
+- Settings stored in `llm_settings` database table per-user
+
 **Optional Integrations**
 - The attached_assets folder contains SQL Server schema definitions, suggesting potential data migration from legacy SQL Server systems
 - Schema indicates healthcare billing system integration (CPT codes, claim IDs, remittance data)
