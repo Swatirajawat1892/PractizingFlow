@@ -568,7 +568,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         page: parseInt(req.query.page as string) || 1,
         pageSize: parseInt(req.query.pageSize as string) || 20,
       };
+      console.log("[DENIALS SEARCH] Filters:", JSON.stringify(filters));
       const results = await storage.searchDenials(filters);
+      console.log("[DENIALS SEARCH] Results total:", results.total, "data length:", results.data.length);
       res.json(results);
     } catch (error) {
       console.error("Error searching denials:", error);

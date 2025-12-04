@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useRoute, Link } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import type { ChargeReportData } from "@shared/schema";
+import type { ChargeReportData, CarcRarcAction, Carc, Rarc, CarcGroupRule, CarcRarcLlmCache } from "@shared/schema";
 import { apiRequest } from "@/lib/queryClient";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -47,7 +47,10 @@ import {
   Clock,
   MessageSquare,
   Save,
-  Loader2
+  Loader2,
+  Zap,
+  ChevronRight,
+  Lightbulb
 } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 
@@ -119,6 +122,29 @@ export default function ChargeDetailsPage() {
   const { data: charge, isLoading, error } = useQuery<ChargeReportData>({
     queryKey: [`/api/charges/${chargeId}`],
     enabled: !!chargeId,
+  });
+
+  interface DenialActionsResponse {
+    staticActions: CarcRarcAction[];
+    llmCache: CarcRarcLlmCache | null;
+    carcInfo: Carc | null;
+    rarcInfo: Rarc | null;
+    groupRule: CarcGroupRule | null;
+  }
+
+  const { data: denialActions, isLoading: actionsLoading } = useQuery<DenialActionsResponse>({
+    queryKey: ["/api/denial-actions", charge?.reasonCode1, charge?.remarkCode1],
+    queryFn: async () => {
+      const carcCode = charge?.reasonCode1;
+      const rarcCode = charge?.remarkCode1;
+      if (!carcCode) throw new Error("No CARC code");
+      const res = await fetch(`/api/denial-actions/${carcCode}/${rarcCode || "none"}`, {
+        credentials: "include",
+      });
+      if (!res.ok) throw new Error("Failed to fetch actions");
+      return res.json();
+    },
+    enabled: !!charge?.reasonCode1 && charge?.denial === "Yes",
   });
 
   const updateChargeMutation = useMutation({
@@ -555,6 +581,82 @@ export default function ChargeDetailsPage() {
                     </div>
                   </div>
                 </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {/* Denial Actions Panel */}
+          {isDenied && charge.reasonCode1 && (
+            <Card className="border-blue-200 bg-blue-50/50">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base text-blue-800">
+                  <Lightbulb className="h-4 w-4" />
+                  Recommended Actions
+                </CardTitle>
+                <CardDescription className="text-blue-700">
+                  Suggested steps to resolve this denial based on {charge.reasonCode1}{charge.remarkCode1 ? ` + ${charge.remarkCode1}` : ''}
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                {actionsLoading ? (
+                  <div className="flex items-center justify-center py-4">
+                    <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
+                    <span className="ml-2 text-blue-600">Loading recommended actions...</span>
+                  </div>
+                ) : denialActions?.staticActions && denialActions.staticActions.length > 0 ? (
+                  <div className="space-y-4">
+                    {denialActions.carcInfo && (
+                      <div className="p-3 bg-white rounded-lg border">
+                        <div className="flex items-center gap-2 mb-1">
+                          <Badge variant="outline" className="font-mono">{denialActions.carcInfo.carcCode}</Badge>
+                          <span className="text-xs text-muted-foreground">CARC Code</span>
+                        </div>
+                        <p className="text-sm">{denialActions.carcInfo.description}</p>
+                      </div>
+                    )}
+                    {denialActions.rarcInfo && (
+                      <div className="p-3 bg-white rounded-lg border">
+                        <div className="flex items-center gap-2 mb-1">
+                          <Badge variant="outline" className="font-mono">{denialActions.rarcInfo.rarcCode}</Badge>
+                          <span className="text-xs text-muted-foreground">RARC Code</span>
+                        </div>
+                        <p className="text-sm">{denialActions.rarcInfo.description}</p>
+                      </div>
+                    )}
+                    <Separator className="my-4" />
+                    <div className="space-y-3">
+                      <p className="text-sm font-medium text-blue-800 flex items-center gap-2">
+                        <Zap className="h-4 w-4" />
+                        Resolution Steps
+                      </p>
+                      {denialActions.staticActions.map((action, idx) => (
+                        <div key={action.id} className="flex items-start gap-3 p-3 bg-white rounded-lg border" data-testid={`action-step-${idx + 1}`}>
+                          <div className="flex-shrink-0 w-6 h-6 rounded-full bg-blue-600 text-white flex items-center justify-center text-xs font-medium">
+                            {action.actionOrder}
+                          </div>
+                          <div className="flex-1">
+                            <p className="text-sm">{action.actionText}</p>
+                          </div>
+                          <ChevronRight className="h-4 w-4 text-muted-foreground flex-shrink-0" />
+                        </div>
+                      ))}
+                    </div>
+                    {denialActions.groupRule && (
+                      <div className="p-3 bg-amber-50 rounded-lg border border-amber-200 mt-4">
+                        <p className="text-xs font-medium text-amber-800 mb-1">Group Rule: {denialActions.groupRule.groupCode}</p>
+                        <p className="text-sm text-amber-700">{denialActions.groupRule.groupDescription}</p>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="text-center py-6">
+                    <Lightbulb className="h-12 w-12 mx-auto text-muted-foreground/50 mb-3" />
+                    <p className="text-muted-foreground">No specific actions found for this denial code combination.</p>
+                    <p className="text-sm text-muted-foreground mt-1">
+                      You can add recommended actions in the <Link href="/carc-rarc" className="text-blue-600 hover:underline">CARC/RARC Master</Link> page.
+                    </p>
+                  </div>
+                )}
               </CardContent>
             </Card>
           )}
