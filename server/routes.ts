@@ -147,6 +147,387 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // =============================================
+  // CARC Master Routes
+  // =============================================
+  app.get('/api/carc', isAuthenticated, async (req, res) => {
+    try {
+      const carcs = await storage.getAllCarc();
+      res.json(carcs);
+    } catch (error) {
+      console.error("Error fetching CARC codes:", error);
+      res.status(500).json({ message: "Failed to fetch CARC codes" });
+    }
+  });
+
+  app.get('/api/carc/:code', isAuthenticated, async (req, res) => {
+    try {
+      const carc = await storage.getCarcByCode(req.params.code);
+      if (!carc) {
+        return res.status(404).json({ message: "CARC code not found" });
+      }
+      res.json(carc);
+    } catch (error) {
+      console.error("Error fetching CARC code:", error);
+      res.status(500).json({ message: "Failed to fetch CARC code" });
+    }
+  });
+
+  app.post('/api/carc', isAuthenticated, async (req, res) => {
+    try {
+      const { carcCode, description, isActive, sourceVersion } = req.body;
+      if (!carcCode || !description) {
+        return res.status(400).json({ message: "CARC code and description are required" });
+      }
+      const carc = await storage.createCarc({ carcCode, description, isActive, sourceVersion });
+      res.status(201).json(carc);
+    } catch (error) {
+      console.error("Error creating CARC code:", error);
+      res.status(500).json({ message: "Failed to create CARC code" });
+    }
+  });
+
+  app.patch('/api/carc/:code', isAuthenticated, async (req, res) => {
+    try {
+      const carc = await storage.updateCarc(req.params.code, req.body);
+      if (!carc) {
+        return res.status(404).json({ message: "CARC code not found" });
+      }
+      res.json(carc);
+    } catch (error) {
+      console.error("Error updating CARC code:", error);
+      res.status(500).json({ message: "Failed to update CARC code" });
+    }
+  });
+
+  app.delete('/api/carc/:code', isAuthenticated, async (req, res) => {
+    try {
+      const deleted = await storage.deleteCarc(req.params.code);
+      if (!deleted) {
+        return res.status(404).json({ message: "CARC code not found" });
+      }
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Error deleting CARC code:", error);
+      res.status(500).json({ message: "Failed to delete CARC code" });
+    }
+  });
+
+  // =============================================
+  // RARC Master Routes
+  // =============================================
+  app.get('/api/rarc', isAuthenticated, async (req, res) => {
+    try {
+      const rarcs = await storage.getAllRarc();
+      res.json(rarcs);
+    } catch (error) {
+      console.error("Error fetching RARC codes:", error);
+      res.status(500).json({ message: "Failed to fetch RARC codes" });
+    }
+  });
+
+  app.get('/api/rarc/:code', isAuthenticated, async (req, res) => {
+    try {
+      const rarc = await storage.getRarcByCode(req.params.code);
+      if (!rarc) {
+        return res.status(404).json({ message: "RARC code not found" });
+      }
+      res.json(rarc);
+    } catch (error) {
+      console.error("Error fetching RARC code:", error);
+      res.status(500).json({ message: "Failed to fetch RARC code" });
+    }
+  });
+
+  app.post('/api/rarc', isAuthenticated, async (req, res) => {
+    try {
+      const { rarcCode, description, isActive, sourceVersion } = req.body;
+      if (!rarcCode || !description) {
+        return res.status(400).json({ message: "RARC code and description are required" });
+      }
+      const rarc = await storage.createRarc({ rarcCode, description, isActive, sourceVersion });
+      res.status(201).json(rarc);
+    } catch (error) {
+      console.error("Error creating RARC code:", error);
+      res.status(500).json({ message: "Failed to create RARC code" });
+    }
+  });
+
+  app.patch('/api/rarc/:code', isAuthenticated, async (req, res) => {
+    try {
+      const rarc = await storage.updateRarc(req.params.code, req.body);
+      if (!rarc) {
+        return res.status(404).json({ message: "RARC code not found" });
+      }
+      res.json(rarc);
+    } catch (error) {
+      console.error("Error updating RARC code:", error);
+      res.status(500).json({ message: "Failed to update RARC code" });
+    }
+  });
+
+  app.delete('/api/rarc/:code', isAuthenticated, async (req, res) => {
+    try {
+      const deleted = await storage.deleteRarc(req.params.code);
+      if (!deleted) {
+        return res.status(404).json({ message: "RARC code not found" });
+      }
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Error deleting RARC code:", error);
+      res.status(500).json({ message: "Failed to delete RARC code" });
+    }
+  });
+
+  // =============================================
+  // CARC-RARC Link Routes
+  // =============================================
+  app.get('/api/carc-rarc-links', isAuthenticated, async (req, res) => {
+    try {
+      const links = await storage.getAllCarcRarcLinks();
+      res.json(links);
+    } catch (error) {
+      console.error("Error fetching CARC-RARC links:", error);
+      res.status(500).json({ message: "Failed to fetch CARC-RARC links" });
+    }
+  });
+
+  app.post('/api/carc-rarc-links', isAuthenticated, async (req, res) => {
+    try {
+      const { carcCode, rarcCode } = req.body;
+      if (!carcCode || !rarcCode) {
+        return res.status(400).json({ message: "CARC code and RARC code are required" });
+      }
+      const link = await storage.createCarcRarcLink({ carcCode, rarcCode });
+      res.status(201).json(link);
+    } catch (error) {
+      console.error("Error creating CARC-RARC link:", error);
+      res.status(500).json({ message: "Failed to create CARC-RARC link" });
+    }
+  });
+
+  app.delete('/api/carc-rarc-links/:carcCode/:rarcCode', isAuthenticated, async (req, res) => {
+    try {
+      const { carcCode, rarcCode } = req.params;
+      const deleted = await storage.deleteCarcRarcLink(carcCode, rarcCode);
+      if (!deleted) {
+        return res.status(404).json({ message: "CARC-RARC link not found" });
+      }
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Error deleting CARC-RARC link:", error);
+      res.status(500).json({ message: "Failed to delete CARC-RARC link" });
+    }
+  });
+
+  // =============================================
+  // CARC-RARC Action Routes
+  // =============================================
+  app.get('/api/carc-rarc-actions/:carcCode/:rarcCode', isAuthenticated, async (req, res) => {
+    try {
+      const { carcCode, rarcCode } = req.params;
+      const actions = await storage.getActionsByCarcRarc(carcCode, rarcCode);
+      res.json(actions);
+    } catch (error) {
+      console.error("Error fetching actions:", error);
+      res.status(500).json({ message: "Failed to fetch actions" });
+    }
+  });
+
+  app.post('/api/carc-rarc-actions', isAuthenticated, async (req, res) => {
+    try {
+      const { carcCode, rarcCode, actionOrder, actionText } = req.body;
+      if (!carcCode || !rarcCode || !actionOrder || !actionText) {
+        return res.status(400).json({ message: "All fields are required" });
+      }
+      const action = await storage.createAction({ carcCode, rarcCode, actionOrder, actionText });
+      res.status(201).json(action);
+    } catch (error) {
+      console.error("Error creating action:", error);
+      res.status(500).json({ message: "Failed to create action" });
+    }
+  });
+
+  app.patch('/api/carc-rarc-actions/:id', isAuthenticated, async (req, res) => {
+    try {
+      const id = parseInt(req.params.id);
+      if (isNaN(id)) {
+        return res.status(400).json({ message: "Invalid action ID" });
+      }
+      const action = await storage.updateAction(id, req.body);
+      if (!action) {
+        return res.status(404).json({ message: "Action not found" });
+      }
+      res.json(action);
+    } catch (error) {
+      console.error("Error updating action:", error);
+      res.status(500).json({ message: "Failed to update action" });
+    }
+  });
+
+  app.delete('/api/carc-rarc-actions/:id', isAuthenticated, async (req, res) => {
+    try {
+      const id = parseInt(req.params.id);
+      if (isNaN(id)) {
+        return res.status(400).json({ message: "Invalid action ID" });
+      }
+      const deleted = await storage.deleteAction(id);
+      if (!deleted) {
+        return res.status(404).json({ message: "Action not found" });
+      }
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Error deleting action:", error);
+      res.status(500).json({ message: "Failed to delete action" });
+    }
+  });
+
+  // =============================================
+  // Denial Actions Lookup (Combined Static + LLM)
+  // =============================================
+  app.get('/api/denial-actions/:carcCode/:rarcCode', isAuthenticated, async (req, res) => {
+    try {
+      const { carcCode, rarcCode } = req.params;
+      const actions = await storage.getDenialActions(carcCode, rarcCode);
+      
+      // Update usage count if LLM cache exists
+      if (actions.llmCache) {
+        await storage.updateLlmCacheUsage(actions.llmCache.id);
+      }
+      
+      res.json(actions);
+    } catch (error) {
+      console.error("Error fetching denial actions:", error);
+      res.status(500).json({ message: "Failed to fetch denial actions" });
+    }
+  });
+
+  // =============================================
+  // LLM Cache Routes
+  // =============================================
+  app.get('/api/llm-cache/:carcCode/:rarcCode', isAuthenticated, async (req, res) => {
+    try {
+      const { carcCode, rarcCode } = req.params;
+      const cache = await storage.getLlmCache(carcCode, rarcCode);
+      res.json(cache);
+    } catch (error) {
+      console.error("Error fetching LLM cache:", error);
+      res.status(500).json({ message: "Failed to fetch LLM cache" });
+    }
+  });
+
+  app.post('/api/llm-cache', isAuthenticated, async (req, res) => {
+    try {
+      const cache = await storage.createLlmCache(req.body);
+      res.status(201).json(cache);
+    } catch (error) {
+      console.error("Error creating LLM cache:", error);
+      res.status(500).json({ message: "Failed to create LLM cache" });
+    }
+  });
+
+  app.patch('/api/llm-cache/:id/preferred', isAuthenticated, async (req, res) => {
+    try {
+      const id = parseInt(req.params.id);
+      if (isNaN(id)) {
+        return res.status(400).json({ message: "Invalid cache ID" });
+      }
+      const { isPreferred } = req.body;
+      const cache = await storage.setLlmCachePreferred(id, isPreferred);
+      if (!cache) {
+        return res.status(404).json({ message: "LLM cache not found" });
+      }
+      res.json(cache);
+    } catch (error) {
+      console.error("Error updating LLM cache preference:", error);
+      res.status(500).json({ message: "Failed to update LLM cache preference" });
+    }
+  });
+
+  // =============================================
+  // Group Rule Routes
+  // =============================================
+  app.get('/api/group-rules', isAuthenticated, async (req, res) => {
+    try {
+      const rules = await storage.getAllGroupRules();
+      res.json(rules);
+    } catch (error) {
+      console.error("Error fetching group rules:", error);
+      res.status(500).json({ message: "Failed to fetch group rules" });
+    }
+  });
+
+  app.post('/api/group-rules', isAuthenticated, async (req, res) => {
+    try {
+      const rule = await storage.createGroupRule(req.body);
+      res.status(201).json(rule);
+    } catch (error) {
+      console.error("Error creating group rule:", error);
+      res.status(500).json({ message: "Failed to create group rule" });
+    }
+  });
+
+  app.patch('/api/group-rules/:id', isAuthenticated, async (req, res) => {
+    try {
+      const id = parseInt(req.params.id);
+      if (isNaN(id)) {
+        return res.status(400).json({ message: "Invalid rule ID" });
+      }
+      const rule = await storage.updateGroupRule(id, req.body);
+      if (!rule) {
+        return res.status(404).json({ message: "Group rule not found" });
+      }
+      res.json(rule);
+    } catch (error) {
+      console.error("Error updating group rule:", error);
+      res.status(500).json({ message: "Failed to update group rule" });
+    }
+  });
+
+  app.delete('/api/group-rules/:id', isAuthenticated, async (req, res) => {
+    try {
+      const id = parseInt(req.params.id);
+      if (isNaN(id)) {
+        return res.status(400).json({ message: "Invalid rule ID" });
+      }
+      const deleted = await storage.deleteGroupRule(id);
+      if (!deleted) {
+        return res.status(404).json({ message: "Group rule not found" });
+      }
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Error deleting group rule:", error);
+      res.status(500).json({ message: "Failed to delete group rule" });
+    }
+  });
+
+  // =============================================
+  // Denial LLM History Routes
+  // =============================================
+  app.get('/api/denial-history/:chargeId', isAuthenticated, async (req, res) => {
+    try {
+      const chargeId = parseInt(req.params.chargeId);
+      if (isNaN(chargeId)) {
+        return res.status(400).json({ message: "Invalid charge ID" });
+      }
+      const history = await storage.getDenialHistory(chargeId);
+      res.json(history);
+    } catch (error) {
+      console.error("Error fetching denial history:", error);
+      res.status(500).json({ message: "Failed to fetch denial history" });
+    }
+  });
+
+  app.post('/api/denial-history', isAuthenticated, async (req, res) => {
+    try {
+      const history = await storage.createDenialHistory(req.body);
+      res.status(201).json(history);
+    } catch (error) {
+      console.error("Error creating denial history:", error);
+      res.status(500).json({ message: "Failed to create denial history" });
+    }
+  });
+
   const httpServer = createServer(app);
   return httpServer;
 }
