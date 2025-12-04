@@ -11,6 +11,9 @@ import {
   decimal,
   boolean,
   uuid,
+  text,
+  smallint,
+  primaryKey,
 } from "drizzle-orm/pg-core";
 
 // Session storage table - MANDATORY for Replit Auth
@@ -201,3 +204,114 @@ export const chargesReportData = pgTable("charges_report_data", {
 
 export type ChargeReportData = typeof chargesReportData.$inferSelect;
 export type InsertChargeReportData = typeof chargesReportData.$inferInsert;
+
+// =============================================
+// CARC / RARC Master Tables for Denial Management
+// =============================================
+
+// 1. CARC Master Table (Claim Adjustment Reason Codes)
+export const carc = pgTable("carc", {
+  carcCode: varchar("carc_code", { length: 10 }).primaryKey(),
+  description: varchar("description", { length: 1000 }).notNull(),
+  isActive: boolean("is_active").notNull().default(true),
+  addedDate: timestamp("added_date").defaultNow(),
+  sourceVersion: varchar("source_version", { length: 50 }),
+});
+
+export type Carc = typeof carc.$inferSelect;
+export type InsertCarc = typeof carc.$inferInsert;
+
+// 2. RARC Master Table (Remittance Advice Remark Codes)
+export const rarc = pgTable("rarc", {
+  rarcCode: varchar("rarc_code", { length: 20 }).primaryKey(),
+  description: varchar("description", { length: 1000 }).notNull(),
+  isActive: boolean("is_active").notNull().default(true),
+  addedDate: timestamp("added_date").defaultNow(),
+  sourceVersion: varchar("source_version", { length: 50 }),
+});
+
+export type Rarc = typeof rarc.$inferSelect;
+export type InsertRarc = typeof rarc.$inferInsert;
+
+// 3. Valid CARC + RARC combinations
+export const carcRarcLink = pgTable("carc_rarc_link", {
+  carcCode: varchar("carc_code", { length: 10 }).notNull().references(() => carc.carcCode, { onDelete: 'cascade' }),
+  rarcCode: varchar("rarc_code", { length: 20 }).notNull().references(() => rarc.rarcCode, { onDelete: 'cascade' }),
+}, (table) => [
+  primaryKey({ columns: [table.carcCode, table.rarcCode] }),
+]);
+
+export type CarcRarcLink = typeof carcRarcLink.$inferSelect;
+export type InsertCarcRarcLink = typeof carcRarcLink.$inferInsert;
+
+// 4. Static Suggested Actions (curated list tied to exact CARC+RARC)
+export const carcRarcAction = pgTable("carc_rarc_action", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  carcCode: varchar("carc_code", { length: 10 }).notNull(),
+  rarcCode: varchar("rarc_code", { length: 20 }).notNull(),
+  actionOrder: smallint("action_order").notNull(),
+  actionText: text("action_text").notNull(),
+  isActive: boolean("is_active").notNull().default(true),
+  addedDate: timestamp("added_date").defaultNow(),
+}, (table) => [
+  index("idx_carc_rarc_action_pair").on(table.carcCode, table.rarcCode),
+]);
+
+export type CarcRarcAction = typeof carcRarcAction.$inferSelect;
+export type InsertCarcRarcAction = typeof carcRarcAction.$inferInsert;
+
+// 5. LLM-Generated Actions Cache (call LLM once, save forever)
+export const carcRarcLlmCache = pgTable("carc_rarc_llm_cache", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  carcCode: varchar("carc_code", { length: 10 }).notNull(),
+  rarcCode: varchar("rarc_code", { length: 20 }).notNull(),
+  llmModel: varchar("llm_model", { length: 100 }).notNull(),
+  llmResponse: text("llm_response").notNull(),
+  responseHash: varchar("response_hash", { length: 64 }),
+  tokenUsage: integer("token_usage"),
+  responseTimeMs: integer("response_time_ms"),
+  isPreferred: boolean("is_preferred").notNull().default(false),
+  cachedDate: timestamp("cached_date").defaultNow(),
+  lastUsedDate: timestamp("last_used_date"),
+  usageCount: integer("usage_count").notNull().default(0),
+}, (table) => [
+  index("idx_llm_cache_codes").on(table.carcCode, table.rarcCode),
+  index("idx_llm_cache_usage").on(table.lastUsedDate, table.usageCount),
+]);
+
+export type CarcRarcLlmCache = typeof carcRarcLlmCache.$inferSelect;
+export type InsertCarcRarcLlmCache = typeof carcRarcLlmCache.$inferInsert;
+
+// 6. Group Rules (CO/PR/PI/OA/CR) for denial classification
+export const carcGroupRule = pgTable("carc_group_rule", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  groupCode: varchar("group_code", { length: 2 }).notNull(),
+  carcCode: varchar("carc_code", { length: 10 }).notNull().references(() => carc.carcCode),
+  status: varchar("status", { length: 30 }).notNull(),
+  category: varchar("category", { length: 100 }),
+  hint: varchar("hint", { length: 1000 }),
+  sourceVersion: varchar("source_version", { length: 50 }),
+  addedDate: timestamp("added_date").defaultNow(),
+}, (table) => [
+  index("idx_group_rule_codes").on(table.groupCode, table.carcCode),
+]);
+
+export type CarcGroupRule = typeof carcGroupRule.$inferSelect;
+export type InsertCarcGroupRule = typeof carcGroupRule.$inferInsert;
+
+// 7. Link LLM cache hits back to actual denials
+export const denialLlmHistory = pgTable("denial_llm_history", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  chargeId: integer("charge_id").notNull().references(() => chargesReportData.id),
+  carcCode: varchar("carc_code", { length: 10 }).notNull(),
+  rarcCode: varchar("rarc_code", { length: 20 }).notNull(),
+  llmModel: varchar("llm_model", { length: 100 }),
+  usedStaticActions: boolean("used_static_actions").notNull().default(false),
+  usedLlmActions: boolean("used_llm_actions").notNull().default(false),
+  processedDate: timestamp("processed_date").defaultNow(),
+}, (table) => [
+  index("idx_denial_history_charge").on(table.chargeId),
+]);
+
+export type DenialLlmHistory = typeof denialLlmHistory.$inferSelect;
+export type InsertDenialLlmHistory = typeof denialLlmHistory.$inferInsert;
