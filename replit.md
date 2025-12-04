@@ -80,13 +80,20 @@ Preferred communication style: Simple, everyday language.
 **Schema Design**
 - `sessions` table: Stores Express session data (required for authentication)
 - `users` table: Stores user profiles with Replit OIDC integration (id, email, name, role, timestamps)
-- `charges_report_data` table: Comprehensive medical billing data with 50+ columns including:
+- `charges_report_data` table: Comprehensive medical billing data with 150+ columns including:
   - Charge and claim information (amounts, dates, CPT codes)
   - Patient demographics (name, DOB, billing ID)
   - Insurance/payer details (company name, type)
   - Denial tracking (denial amount, reason codes, adjustment codes)
   - Provider and facility information
   - Aging buckets for receivables management
+- `carc` table: CARC (Claim Adjustment Reason Code) master codes
+- `rarc` table: RARC (Remittance Advice Remark Code) master codes
+- `carc_rarc_link` table: Links between CARC and RARC code combinations
+- `carc_rarc_action` table: Recommended actions for CARC/RARC combinations
+- `carc_rarc_llm_cache` table: Cached AI-generated action recommendations
+- `carc_group_rule` table: Group rules for CARC code categories
+- `denial_llm_history` table: History of AI-generated denial resolutions
 
 **Data Migration Strategy**
 - Drizzle Kit for schema migrations (stored in ./migrations directory)

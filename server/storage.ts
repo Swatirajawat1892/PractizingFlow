@@ -508,8 +508,6 @@ export class DatabaseStorage implements IStorage {
     const pageSize = filters.pageSize || 20;
     const offset = (page - 1) * pageSize;
     
-    console.log("[SEARCH DENIALS] Starting with filters:", JSON.stringify(filters));
-    
     // Build conditions
     const conditions: any[] = [eq(chargesReportData.denial, "Yes")];
     
@@ -553,7 +551,6 @@ export class DatabaseStorage implements IStorage {
     
     // Filter out CO-45 if not showing contractual adjustments
     if (!filters.showContractualAdjustments) {
-      console.log("[SEARCH DENIALS] Adding CO-45 exclusion filter");
       conditions.push(
         or(
           isNull(chargesReportData.reasonCode1),
@@ -562,14 +559,11 @@ export class DatabaseStorage implements IStorage {
       );
     }
     
-    console.log("[SEARCH DENIALS] Total conditions count:", conditions.length);
-    
     // Get total count
     const countResult = await db.select({ count: sql<number>`count(*)` })
       .from(chargesReportData)
       .where(and(...conditions));
     const total = Number(countResult[0]?.count || 0);
-    console.log("[SEARCH DENIALS] Count result:", total);
     
     // Get paginated data
     const data = await db.select()
@@ -578,8 +572,6 @@ export class DatabaseStorage implements IStorage {
       .orderBy(desc(chargesReportData.denialAmount))
       .limit(pageSize)
       .offset(offset);
-    
-    console.log("[SEARCH DENIALS] Data length:", data.length);
     
     return { data, total, page, pageSize };
   }
