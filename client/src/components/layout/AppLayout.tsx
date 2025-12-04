@@ -8,7 +8,8 @@ import {
   Menu,
   Bell,
   Search,
-  ShieldAlert
+  ShieldAlert,
+  FileText
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -33,6 +34,7 @@ function SidebarContent({ className }: SidebarProps) {
   
   const navItems = [
     { href: "/", icon: LayoutDashboard, label: "Dashboard" },
+    { href: "/charges", icon: FileText, label: "Charges & Denials" },
     { href: "/users", icon: Users, label: "User Management" },
     { href: "/settings", icon: Settings, label: "Settings" },
   ];
