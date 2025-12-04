@@ -21,6 +21,7 @@ export interface IStorage {
   getAllCharges(): Promise<ChargeReportData[]>;
   getChargeById(id: number): Promise<ChargeReportData | undefined>;
   createCharge(charge: InsertChargeReportData): Promise<ChargeReportData>;
+  updateCharge(id: number, data: Partial<InsertChargeReportData>): Promise<ChargeReportData | undefined>;
   getDenials(): Promise<ChargeReportData[]>;
   searchCharges(query: string): Promise<ChargeReportData[]>;
 }
@@ -72,6 +73,15 @@ export class DatabaseStorage implements IStorage {
 
   async createCharge(chargeData: InsertChargeReportData): Promise<ChargeReportData> {
     const [charge] = await db.insert(chargesReportData).values(chargeData).returning();
+    return charge;
+  }
+
+  async updateCharge(id: number, data: Partial<InsertChargeReportData>): Promise<ChargeReportData | undefined> {
+    const [charge] = await db
+      .update(chargesReportData)
+      .set(data)
+      .where(eq(chargesReportData.id, id))
+      .returning();
     return charge;
   }
 

@@ -1,11 +1,32 @@
+import { useState } from "react";
 import { useRoute, Link } from "wouter";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import type { ChargeReportData } from "@shared/schema";
+import { apiRequest } from "@/lib/queryClient";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { 
   ArrowLeft, 
   Calendar, 
@@ -24,7 +45,9 @@ import {
   Users,
   Activity,
   Clock,
-  MessageSquare
+  MessageSquare,
+  Save,
+  Loader2
 } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 
@@ -52,14 +75,128 @@ function CodeBadge({ code, description }: { code: string | null | undefined; des
   );
 }
 
+const CLAIM_STATUS_OPTIONS = [
+  "Pending",
+  "Submitted",
+  "In Progress",
+  "Approved",
+  "Denied",
+  "Appealed",
+  "Closed",
+];
+
+const NOTE_CATEGORY_OPTIONS = [
+  "General",
+  "Billing",
+  "Clinical",
+  "Follow-up",
+  "Insurance",
+  "Patient Communication",
+  "Internal",
+];
+
 export default function ChargeDetailsPage() {
   const [, params] = useRoute("/charges/:id");
   const chargeId = params?.id;
+  const queryClient = useQueryClient();
+
+  const [editDialogOpen, setEditDialogOpen] = useState(false);
+  const [editFormData, setEditFormData] = useState({
+    patientName: "",
+    firstName: "",
+    lastName: "",
+    claimStatus: "",
+    assignedTo: "",
+    reviewNeeded: false,
+    reviewComments: "",
+  });
+
+  const [noteFormData, setNoteFormData] = useState({
+    chargeNote: "",
+    noteCategoryName: "",
+  });
 
   const { data: charge, isLoading, error } = useQuery<ChargeReportData>({
     queryKey: [`/api/charges/${chargeId}`],
     enabled: !!chargeId,
   });
+
+  const updateChargeMutation = useMutation({
+    mutationFn: async (data: Partial<ChargeReportData>) => {
+      const response = await apiRequest("PATCH", `/api/charges/${chargeId}`, data);
+      return response.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: [`/api/charges/${chargeId}`] });
+      toast({
+        title: "Success",
+        description: "Charge record updated successfully.",
+      });
+      setEditDialogOpen(false);
+    },
+    onError: (error: Error) => {
+      toast({
+        title: "Error",
+        description: error.message || "Failed to update charge record.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const updateNoteMutation = useMutation({
+    mutationFn: async (data: { chargeNote: string; noteCategoryName: string }) => {
+      const response = await apiRequest("PATCH", `/api/charges/${chargeId}`, {
+        ...data,
+        chargeNoteDate: new Date().toISOString(),
+      });
+      return response.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: [`/api/charges/${chargeId}`] });
+      toast({
+        title: "Note Saved",
+        description: "Charge note has been updated successfully.",
+      });
+    },
+    onError: (error: Error) => {
+      toast({
+        title: "Error",
+        description: error.message || "Failed to save note.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const openEditDialog = () => {
+    if (charge) {
+      setEditFormData({
+        patientName: charge.patientName || "",
+        firstName: charge.firstName || "",
+        lastName: charge.lastName || "",
+        claimStatus: charge.claimStatus || "",
+        assignedTo: charge.assignedTo || "",
+        reviewNeeded: charge.reviewNeeded || false,
+        reviewComments: charge.reviewComments || "",
+      });
+      setEditDialogOpen(true);
+    }
+  };
+
+  const handleEditSubmit = () => {
+    updateChargeMutation.mutate(editFormData);
+  };
+
+  const handleSaveNote = () => {
+    if (!noteFormData.chargeNote.trim()) {
+      toast({
+        title: "Validation Error",
+        description: "Please enter a note before saving.",
+        variant: "destructive",
+      });
+      return;
+    }
+    updateNoteMutation.mutate(noteFormData);
+  };
 
   if (isLoading) {
     return (
@@ -76,7 +213,7 @@ export default function ChargeDetailsPage() {
     return (
       <div className="space-y-6">
         <Link href="/charges">
-          <Button variant="ghost" className="gap-2">
+          <Button variant="ghost" className="gap-2" data-testid="button-back-charges">
             <ArrowLeft className="h-4 w-4" />
             Back to Charges
           </Button>
@@ -103,48 +240,157 @@ export default function ChargeDetailsPage() {
 
   return (
     <div className="space-y-6">
+      {/* Edit Dialog */}
+      <Dialog open={editDialogOpen} onOpenChange={setEditDialogOpen}>
+        <DialogContent className="sm:max-w-[500px]" data-testid="dialog-edit-charge">
+          <DialogHeader>
+            <DialogTitle>Edit Charge #{charge.id}</DialogTitle>
+            <DialogDescription>
+              Make changes to the charge record. Click save when you're done.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 py-4">
+            <div className="grid gap-2">
+              <Label htmlFor="patientName">Patient Name</Label>
+              <Input
+                id="patientName"
+                value={editFormData.patientName}
+                onChange={(e) => setEditFormData({ ...editFormData, patientName: e.target.value })}
+                data-testid="input-patient-name"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-4">
+              <div className="grid gap-2">
+                <Label htmlFor="firstName">First Name</Label>
+                <Input
+                  id="firstName"
+                  value={editFormData.firstName}
+                  onChange={(e) => setEditFormData({ ...editFormData, firstName: e.target.value })}
+                  data-testid="input-first-name"
+                />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="lastName">Last Name</Label>
+                <Input
+                  id="lastName"
+                  value={editFormData.lastName}
+                  onChange={(e) => setEditFormData({ ...editFormData, lastName: e.target.value })}
+                  data-testid="input-last-name"
+                />
+              </div>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="claimStatus">Claim Status</Label>
+              <Select
+                value={editFormData.claimStatus}
+                onValueChange={(value) => setEditFormData({ ...editFormData, claimStatus: value })}
+              >
+                <SelectTrigger id="claimStatus" data-testid="select-claim-status">
+                  <SelectValue placeholder="Select status" />
+                </SelectTrigger>
+                <SelectContent>
+                  {CLAIM_STATUS_OPTIONS.map((status) => (
+                    <SelectItem key={status} value={status} data-testid={`option-status-${status.toLowerCase().replace(' ', '-')}`}>
+                      {status}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="assignedTo">Assigned To</Label>
+              <Input
+                id="assignedTo"
+                value={editFormData.assignedTo}
+                onChange={(e) => setEditFormData({ ...editFormData, assignedTo: e.target.value })}
+                data-testid="input-assigned-to"
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id="reviewNeeded"
+                checked={editFormData.reviewNeeded}
+                onCheckedChange={(checked) => setEditFormData({ ...editFormData, reviewNeeded: checked === true })}
+                data-testid="checkbox-review-needed"
+              />
+              <Label htmlFor="reviewNeeded" className="text-sm font-normal cursor-pointer">
+                Review Needed
+              </Label>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="reviewComments">Review Comments</Label>
+              <Textarea
+                id="reviewComments"
+                value={editFormData.reviewComments}
+                onChange={(e) => setEditFormData({ ...editFormData, reviewComments: e.target.value })}
+                placeholder="Enter review comments..."
+                rows={3}
+                data-testid="textarea-review-comments"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button 
+              variant="outline" 
+              onClick={() => setEditDialogOpen(false)}
+              data-testid="button-cancel-edit"
+            >
+              Cancel
+            </Button>
+            <Button 
+              onClick={handleEditSubmit} 
+              disabled={updateChargeMutation.isPending}
+              data-testid="button-save-edit"
+            >
+              {updateChargeMutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Save Changes
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-4">
           <Link href="/charges">
-            <Button variant="ghost" size="icon" className="h-9 w-9">
+            <Button variant="ghost" size="icon" className="h-9 w-9" data-testid="button-back">
               <ArrowLeft className="h-4 w-4" />
             </Button>
           </Link>
           <div>
             <div className="flex items-center gap-3">
-              <h2 className="text-2xl font-bold tracking-tight">Charge #{charge.id}</h2>
+              <h2 className="text-2xl font-bold tracking-tight" data-testid="text-charge-id">Charge #{charge.id}</h2>
               {isDenied ? (
-                <Badge variant="destructive" className="bg-red-100 text-red-700 border-red-200">
+                <Badge variant="destructive" className="bg-red-100 text-red-700 border-red-200" data-testid="badge-denied">
                   <AlertCircle className="h-3 w-3 mr-1" />
                   Denied
                 </Badge>
               ) : (
-                <Badge variant="default" className="bg-green-100 text-green-700 border-green-200">
+                <Badge variant="default" className="bg-green-100 text-green-700 border-green-200" data-testid="badge-paid">
                   <CheckCircle className="h-3 w-3 mr-1" />
                   Paid
                 </Badge>
               )}
               {charge.claimStatus && (
-                <Badge variant="outline">{charge.claimStatus}</Badge>
+                <Badge variant="outline" data-testid="badge-claim-status">{charge.claimStatus}</Badge>
               )}
             </div>
-            <p className="text-muted-foreground mt-1">
+            <p className="text-muted-foreground mt-1" data-testid="text-charge-summary">
               {charge.patientName} • DOS: {charge.dosDate} • CPT: {charge.cptCode}
             </p>
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => handleAction("Print")} className="gap-2">
+          <Button variant="outline" size="sm" onClick={() => handleAction("Print")} className="gap-2" data-testid="button-print">
             <Printer className="h-4 w-4" />
             Print
           </Button>
-          <Button variant="outline" size="sm" onClick={() => handleAction("Edit")} className="gap-2">
+          <Button variant="outline" size="sm" onClick={openEditDialog} className="gap-2" data-testid="button-edit">
             <FileEdit className="h-4 w-4" />
             Edit
           </Button>
           {isDenied && (
-            <Button size="sm" onClick={() => handleAction("Resubmit Appeal")} className="gap-2">
+            <Button size="sm" onClick={() => handleAction("Resubmit Appeal")} className="gap-2" data-testid="button-resubmit">
               <Send className="h-4 w-4" />
               Resubmit Appeal
             </Button>
@@ -154,11 +400,11 @@ export default function ChargeDetailsPage() {
 
       <Tabs defaultValue="overview" className="w-full">
         <TabsList className="grid w-full grid-cols-5">
-          <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="financial">Financial</TabsTrigger>
-          <TabsTrigger value="insurance">Insurance</TabsTrigger>
-          <TabsTrigger value="providers">Providers</TabsTrigger>
-          <TabsTrigger value="workflow">Workflow</TabsTrigger>
+          <TabsTrigger value="overview" data-testid="tab-overview">Overview</TabsTrigger>
+          <TabsTrigger value="financial" data-testid="tab-financial">Financial</TabsTrigger>
+          <TabsTrigger value="insurance" data-testid="tab-insurance">Insurance</TabsTrigger>
+          <TabsTrigger value="providers" data-testid="tab-providers">Providers</TabsTrigger>
+          <TabsTrigger value="workflow" data-testid="tab-workflow">Workflow</TabsTrigger>
         </TabsList>
 
         {/* OVERVIEW TAB */}
@@ -624,20 +870,100 @@ export default function ChargeDetailsPage() {
               </CardContent>
             </Card>
 
-            {/* Notes */}
+            {/* Interactive Notes Section */}
             <Card className="md:col-span-2">
               <CardHeader className="pb-3">
                 <CardTitle className="flex items-center gap-2 text-base">
                   <MessageSquare className="h-4 w-4 text-muted-foreground" />
                   Notes & Comments
                 </CardTitle>
+                <CardDescription>
+                  View and update charge notes and comments
+                </CardDescription>
               </CardHeader>
-              <CardContent className="grid grid-cols-2 gap-4">
-                <DetailRow label="Note Category" value={charge.noteCategoryName} />
-                <DetailRow label="Note Date" value={charge.chargeNoteDate?.toString()} />
-                <DetailRow label="Charge Note" value={charge.chargeNote} className="col-span-2" />
-                <DetailRow label="Non-Billable Comments" value={charge.nonBillableComments} className="col-span-2" />
-                <DetailRow label="Patient Statement Count" value={charge.patientStatementCount} />
+              <CardContent className="space-y-6">
+                {/* Existing Note Display */}
+                {charge.chargeNote && (
+                  <div className="bg-muted/50 rounded-lg p-4 space-y-2" data-testid="container-existing-note">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <Badge variant="secondary" data-testid="badge-note-category">
+                          {charge.noteCategoryName || "General"}
+                        </Badge>
+                        {charge.chargeNoteDate && (
+                          <span className="text-xs text-muted-foreground" data-testid="text-note-date">
+                            <Clock className="h-3 w-3 inline mr-1" />
+                            {new Date(charge.chargeNoteDate).toLocaleString()}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <p className="text-sm" data-testid="text-existing-note">{charge.chargeNote}</p>
+                  </div>
+                )}
+
+                {/* Add/Update Note Form */}
+                <div className="space-y-4 border-t pt-4">
+                  <h4 className="text-sm font-medium">
+                    {charge.chargeNote ? "Update Note" : "Add New Note"}
+                  </h4>
+                  <div className="grid gap-4">
+                    <div className="grid gap-2">
+                      <Label htmlFor="noteCategory">Note Category</Label>
+                      <Select
+                        value={noteFormData.noteCategoryName || charge.noteCategoryName || ""}
+                        onValueChange={(value) => setNoteFormData({ ...noteFormData, noteCategoryName: value })}
+                      >
+                        <SelectTrigger id="noteCategory" data-testid="select-note-category">
+                          <SelectValue placeholder="Select category" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {NOTE_CATEGORY_OPTIONS.map((category) => (
+                            <SelectItem 
+                              key={category} 
+                              value={category}
+                              data-testid={`option-category-${category.toLowerCase().replace(' ', '-')}`}
+                            >
+                              {category}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="grid gap-2">
+                      <Label htmlFor="chargeNote">Charge Note</Label>
+                      <Textarea
+                        id="chargeNote"
+                        placeholder="Enter your note here..."
+                        rows={4}
+                        value={noteFormData.chargeNote || ""}
+                        onChange={(e) => setNoteFormData({ ...noteFormData, chargeNote: e.target.value })}
+                        data-testid="textarea-charge-note"
+                      />
+                    </div>
+                    <Button 
+                      onClick={handleSaveNote} 
+                      disabled={updateNoteMutation.isPending}
+                      className="w-fit"
+                      data-testid="button-save-note"
+                    >
+                      {updateNoteMutation.isPending ? (
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      ) : (
+                        <Save className="mr-2 h-4 w-4" />
+                      )}
+                      Save Note
+                    </Button>
+                  </div>
+                </div>
+
+                <Separator />
+
+                {/* Non-Billable Comments and Other Info */}
+                <div className="grid grid-cols-2 gap-4">
+                  <DetailRow label="Non-Billable Comments" value={charge.nonBillableComments} className="col-span-2" />
+                  <DetailRow label="Patient Statement Count" value={charge.patientStatementCount} />
+                </div>
               </CardContent>
             </Card>
 

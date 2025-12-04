@@ -114,6 +114,30 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  app.patch('/api/charges/:id', isAuthenticated, async (req, res) => {
+    try {
+      const id = parseInt(req.params.id);
+      if (isNaN(id)) {
+        return res.status(400).json({ message: "Invalid charge ID" });
+      }
+      
+      const existingCharge = await storage.getChargeById(id);
+      if (!existingCharge) {
+        return res.status(404).json({ message: "Charge not found" });
+      }
+
+      const charge = await storage.updateCharge(id, req.body);
+      if (!charge) {
+        return res.status(500).json({ message: "Failed to update charge" });
+      }
+      
+      res.json(charge);
+    } catch (error) {
+      console.error("Error updating charge:", error);
+      res.status(500).json({ message: "Failed to update charge" });
+    }
+  });
+
   const httpServer = createServer(app);
   return httpServer;
 }
