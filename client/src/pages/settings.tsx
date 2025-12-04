@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -6,17 +6,134 @@ import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Switch } from "@/components/ui/switch";
-import { Bell, Lock, User } from "lucide-react";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { Slider } from "@/components/ui/slider";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Bell, Lock, User, Bot, CheckCircle2, XCircle, Loader2, Key, AlertTriangle } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/useAuth";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+
+const LLM_PROVIDERS = [
+  { value: 'openai', label: 'OpenAI', models: ['gpt-4o', 'gpt-4o-mini', 'gpt-4-turbo', 'gpt-3.5-turbo'] },
+  { value: 'anthropic', label: 'Anthropic', models: ['claude-3-5-sonnet-20241022', 'claude-3-opus-20240229', 'claude-3-haiku-20240307'] },
+  { value: 'google', label: 'Google AI', models: ['gemini-1.5-pro', 'gemini-1.5-flash', 'gemini-1.0-pro'] },
+];
+
+const DEFAULT_SYSTEM_PROMPT = `You are a medical billing specialist assistant helping healthcare organizations resolve claim denials. 
+When given a CARC (Claim Adjustment Reason Code) and RARC (Remittance Advice Remark Code) combination, provide clear, actionable steps to resolve the denial.
+Focus on practical actions that billing staff can take, including required documentation, appeal procedures, and follow-up steps.`;
 
 export default function SettingsPage() {
   const [isLoading, setIsLoading] = useState(false);
   const { user } = useAuth();
+  const queryClient = useQueryClient();
+
+  // LLM Settings state
+  const [llmProvider, setLlmProvider] = useState('openai');
+  const [llmModel, setLlmModel] = useState('gpt-4o-mini');
+  const [temperature, setTemperature] = useState([0.7]);
+  const [maxTokens, setMaxTokens] = useState(1000);
+  const [systemPrompt, setSystemPrompt] = useState(DEFAULT_SYSTEM_PROMPT);
+  const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
+
+  // Fetch LLM settings
+  const { data: llmData, isLoading: isLoadingLlm } = useQuery({
+    queryKey: ['/api/settings/llm'],
+    queryFn: async () => {
+      const res = await fetch('/api/settings/llm', { credentials: 'include' });
+      if (!res.ok) throw new Error('Failed to fetch LLM settings');
+      return res.json();
+    },
+  });
+
+  // Update local state when settings are loaded
+  useEffect(() => {
+    if (llmData?.settings) {
+      setLlmProvider(llmData.settings.provider || 'openai');
+      setLlmModel(llmData.settings.model || 'gpt-4o-mini');
+      setTemperature([parseFloat(llmData.settings.temperature) || 0.7]);
+      setMaxTokens(llmData.settings.maxTokens || 1000);
+      setSystemPrompt(llmData.settings.systemPrompt || DEFAULT_SYSTEM_PROMPT);
+    }
+  }, [llmData]);
+
+  // Save LLM settings mutation
+  const saveLlmMutation = useMutation({
+    mutationFn: async (data: any) => {
+      const res = await fetch('/api/settings/llm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(data),
+      });
+      if (!res.ok) throw new Error('Failed to save LLM settings');
+      return res.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['/api/settings/llm'] });
+      toast({
+        title: "Settings saved",
+        description: "LLM settings have been updated successfully.",
+      });
+    },
+    onError: (error: Error) => {
+      toast({
+        title: "Error",
+        description: error.message,
+        variant: "destructive",
+      });
+    },
+  });
+
+  // Test LLM connection mutation
+  const testLlmMutation = useMutation({
+    mutationFn: async () => {
+      const res = await fetch('/api/settings/llm/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+      });
+      return res.json();
+    },
+    onSuccess: (data) => {
+      setTestResult(data);
+    },
+    onError: (error: Error) => {
+      setTestResult({ success: false, message: error.message });
+    },
+  });
+
+  const handleSaveLlm = () => {
+    saveLlmMutation.mutate({
+      provider: llmProvider,
+      model: llmModel,
+      temperature: temperature[0],
+      maxTokens,
+      systemPrompt,
+    });
+  };
+
+  const handleTestConnection = () => {
+    setTestResult(null);
+    testLlmMutation.mutate();
+  };
+
+  // Get available models for selected provider
+  const availableModels = LLM_PROVIDERS.find(p => p.value === llmProvider)?.models || [];
+
+  // Reset model when provider changes
+  const handleProviderChange = (newProvider: string) => {
+    setLlmProvider(newProvider);
+    const models = LLM_PROVIDERS.find(p => p.value === newProvider)?.models || [];
+    if (models.length > 0 && !models.includes(llmModel)) {
+      setLlmModel(models[0]);
+    }
+  };
 
   const handleSave = () => {
     setIsLoading(true);
-    // Simulate API call
     setTimeout(() => {
       setIsLoading(false);
       toast({
@@ -37,9 +154,10 @@ export default function SettingsPage() {
 
       <Tabs defaultValue="general" className="space-y-4">
         <TabsList>
-          <TabsTrigger value="general" className="gap-2"><User className="h-4 w-4" /> General</TabsTrigger>
-          <TabsTrigger value="security" className="gap-2"><Lock className="h-4 w-4" /> Security</TabsTrigger>
-          <TabsTrigger value="notifications" className="gap-2"><Bell className="h-4 w-4" /> Notifications</TabsTrigger>
+          <TabsTrigger value="general" className="gap-2" data-testid="tab-general"><User className="h-4 w-4" /> General</TabsTrigger>
+          <TabsTrigger value="llm" className="gap-2" data-testid="tab-llm"><Bot className="h-4 w-4" /> LLM Integration</TabsTrigger>
+          <TabsTrigger value="security" className="gap-2" data-testid="tab-security"><Lock className="h-4 w-4" /> Security</TabsTrigger>
+          <TabsTrigger value="notifications" className="gap-2" data-testid="tab-notifications"><Bell className="h-4 w-4" /> Notifications</TabsTrigger>
         </TabsList>
 
         <TabsContent value="general" className="space-y-4">
@@ -89,6 +207,177 @@ export default function SettingsPage() {
                 Your profile information is managed by your authentication provider and cannot be edited here.
               </p>
 
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="llm" className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle>LLM Integration Settings</CardTitle>
+              <CardDescription>
+                Configure the AI model used to generate denial resolution recommendations.
+                The LLM will analyze CARC/RARC code combinations and suggest actionable steps.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-6">
+              {/* API Key Status */}
+              <Alert variant={llmData?.apiKeyConfigured ? "default" : "destructive"}>
+                <Key className="h-4 w-4" />
+                <AlertTitle>API Key Status</AlertTitle>
+                <AlertDescription>
+                  {llmData?.apiKeyConfigured ? (
+                    <span className="flex items-center gap-2">
+                      <CheckCircle2 className="h-4 w-4 text-green-500" />
+                      API key is configured in environment secrets.
+                    </span>
+                  ) : (
+                    <span className="flex flex-col gap-2">
+                      <span className="flex items-center gap-2">
+                        <AlertTriangle className="h-4 w-4" />
+                        No API key configured. Add <code className="bg-muted px-1 rounded">LLM_API_KEY</code> to your environment secrets.
+                      </span>
+                      <span className="text-sm text-muted-foreground">
+                        Go to Secrets tab in your Replit project settings to add the API key securely.
+                      </span>
+                    </span>
+                  )}
+                </AlertDescription>
+              </Alert>
+
+              {/* Provider Selection */}
+              <div className="grid gap-4 md:grid-cols-2">
+                <div className="space-y-2">
+                  <Label htmlFor="llm-provider">LLM Provider</Label>
+                  <Select value={llmProvider} onValueChange={handleProviderChange}>
+                    <SelectTrigger id="llm-provider" data-testid="select-llm-provider">
+                      <SelectValue placeholder="Select provider" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {LLM_PROVIDERS.map(provider => (
+                        <SelectItem key={provider.value} value={provider.value}>
+                          {provider.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor="llm-model">Model</Label>
+                  <Select value={llmModel} onValueChange={setLlmModel}>
+                    <SelectTrigger id="llm-model" data-testid="select-llm-model">
+                      <SelectValue placeholder="Select model" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {availableModels.map(model => (
+                        <SelectItem key={model} value={model}>
+                          {model}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              {/* Temperature and Max Tokens */}
+              <div className="grid gap-4 md:grid-cols-2">
+                <div className="space-y-4">
+                  <div className="flex justify-between">
+                    <Label>Temperature</Label>
+                    <span className="text-sm text-muted-foreground">{temperature[0].toFixed(1)}</span>
+                  </div>
+                  <Slider
+                    value={temperature}
+                    onValueChange={setTemperature}
+                    min={0}
+                    max={1}
+                    step={0.1}
+                    data-testid="slider-temperature"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Lower values produce more focused, deterministic responses. Higher values increase creativity.
+                  </p>
+                </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor="max-tokens">Max Tokens</Label>
+                  <Input
+                    id="max-tokens"
+                    type="number"
+                    value={maxTokens}
+                    onChange={(e) => setMaxTokens(parseInt(e.target.value) || 1000)}
+                    min={100}
+                    max={4000}
+                    data-testid="input-max-tokens"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Maximum number of tokens in the generated response (100-4000).
+                  </p>
+                </div>
+              </div>
+
+              {/* System Prompt */}
+              <div className="space-y-2">
+                <Label htmlFor="system-prompt">System Prompt</Label>
+                <Textarea
+                  id="system-prompt"
+                  value={systemPrompt}
+                  onChange={(e) => setSystemPrompt(e.target.value)}
+                  rows={6}
+                  className="font-mono text-sm"
+                  data-testid="textarea-system-prompt"
+                />
+                <p className="text-xs text-muted-foreground">
+                  Instructions for the AI on how to generate denial resolution recommendations.
+                </p>
+              </div>
+
+              {/* Test Result */}
+              {testResult && (
+                <Alert variant={testResult.success ? "default" : "destructive"}>
+                  {testResult.success ? (
+                    <CheckCircle2 className="h-4 w-4 text-green-500" />
+                  ) : (
+                    <XCircle className="h-4 w-4" />
+                  )}
+                  <AlertTitle>{testResult.success ? "Connection Successful" : "Connection Failed"}</AlertTitle>
+                  <AlertDescription>{testResult.message}</AlertDescription>
+                </Alert>
+              )}
+
+              {/* Action Buttons */}
+              <div className="flex justify-between pt-4">
+                <Button
+                  variant="outline"
+                  onClick={handleTestConnection}
+                  disabled={testLlmMutation.isPending}
+                  data-testid="button-test-connection"
+                >
+                  {testLlmMutation.isPending ? (
+                    <>
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      Testing...
+                    </>
+                  ) : (
+                    "Test Connection"
+                  )}
+                </Button>
+                <Button
+                  onClick={handleSaveLlm}
+                  disabled={saveLlmMutation.isPending}
+                  data-testid="button-save-llm"
+                >
+                  {saveLlmMutation.isPending ? (
+                    <>
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      Saving...
+                    </>
+                  ) : (
+                    "Save Settings"
+                  )}
+                </Button>
+              </div>
             </CardContent>
           </Card>
         </TabsContent>
