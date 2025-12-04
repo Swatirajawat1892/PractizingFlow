@@ -588,6 +588,124 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // =============================================
+  // LLM Settings Routes
+  // =============================================
+  app.get('/api/settings/llm', isAuthenticated, async (req, res) => {
+    try {
+      const settings = await storage.getLlmSettings();
+      // Check if API key exists in environment
+      const apiKeyConfigured = !!process.env.LLM_API_KEY;
+      res.json({ 
+        settings: settings || null, 
+        apiKeyConfigured 
+      });
+    } catch (error) {
+      console.error("Error fetching LLM settings:", error);
+      res.status(500).json({ message: "Failed to fetch LLM settings" });
+    }
+  });
+
+  app.post('/api/settings/llm', isAuthenticated, async (req, res) => {
+    try {
+      const { provider, model, temperature, maxTokens, systemPrompt } = req.body;
+      
+      if (!provider || !model) {
+        return res.status(400).json({ message: "Provider and model are required" });
+      }
+
+      const settings = await storage.updateLlmSettings({
+        provider,
+        model,
+        temperature: temperature?.toString(),
+        maxTokens,
+        systemPrompt,
+      });
+      
+      res.json(settings);
+    } catch (error) {
+      console.error("Error updating LLM settings:", error);
+      res.status(500).json({ message: "Failed to update LLM settings" });
+    }
+  });
+
+  // Test LLM connection
+  app.post('/api/settings/llm/test', isAuthenticated, async (req, res) => {
+    try {
+      const settings = await storage.getLlmSettings();
+      const apiKey = process.env.LLM_API_KEY;
+      
+      if (!apiKey) {
+        return res.status(400).json({ 
+          success: false, 
+          message: "API key not configured. Please add LLM_API_KEY to your environment secrets." 
+        });
+      }
+      
+      if (!settings) {
+        return res.status(400).json({ 
+          success: false, 
+          message: "LLM settings not configured. Please save your settings first." 
+        });
+      }
+
+      // Test connection based on provider
+      const provider = settings.provider;
+      let testResponse: { success: boolean; message: string };
+      
+      try {
+        if (provider === 'openai') {
+          const response = await fetch('https://api.openai.com/v1/models', {
+            headers: { 'Authorization': `Bearer ${apiKey}` }
+          });
+          if (response.ok) {
+            testResponse = { success: true, message: 'Successfully connected to OpenAI API' };
+          } else {
+            const error = await response.json();
+            testResponse = { success: false, message: `OpenAI API error: ${error.error?.message || 'Unknown error'}` };
+          }
+        } else if (provider === 'anthropic') {
+          const response = await fetch('https://api.anthropic.com/v1/messages', {
+            method: 'POST',
+            headers: { 
+              'x-api-key': apiKey,
+              'anthropic-version': '2023-06-01',
+              'content-type': 'application/json'
+            },
+            body: JSON.stringify({
+              model: settings.model || 'claude-3-haiku-20240307',
+              max_tokens: 10,
+              messages: [{ role: 'user', content: 'Hello' }]
+            })
+          });
+          if (response.ok) {
+            testResponse = { success: true, message: 'Successfully connected to Anthropic API' };
+          } else {
+            const error = await response.json();
+            testResponse = { success: false, message: `Anthropic API error: ${error.error?.message || 'Unknown error'}` };
+          }
+        } else if (provider === 'google') {
+          const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`);
+          if (response.ok) {
+            testResponse = { success: true, message: 'Successfully connected to Google AI API' };
+          } else {
+            const error = await response.json();
+            testResponse = { success: false, message: `Google AI API error: ${error.error?.message || 'Unknown error'}` };
+          }
+        } else {
+          testResponse = { success: false, message: `Unknown provider: ${provider}` };
+        }
+      } catch (fetchError: any) {
+        testResponse = { success: false, message: `Connection error: ${fetchError.message}` };
+      }
+      
+      res.json(testResponse);
+    } catch (error) {
+      console.error("Error testing LLM connection:", error);
+      res.status(500).json({ success: false, message: "Failed to test LLM connection" });
+    }
+  });
+
   const httpServer = createServer(app);
   return httpServer;
 }
