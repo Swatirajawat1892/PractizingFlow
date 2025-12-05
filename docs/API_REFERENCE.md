@@ -1,0 +1,1077 @@
+# DenialFlow API Reference
+
+## Overview
+
+DenialFlow provides a RESTful API for programmatic access to denial management functionality. All endpoints require authentication and return JSON responses.
+
+**Base URL**: `https://your-replit-app.replit.app/api`
+
+---
+
+## Authentication
+
+DenialFlow uses session-based authentication via Replit Auth (OpenID Connect).
+
+### Login Flow
+
+1. Redirect user to `/api/login`
+2. User authenticates via Replit OIDC
+3. Session cookie is set upon successful authentication
+4. Include session cookie in subsequent requests
+
+### Check Authentication Status
+
+```http
+GET /api/auth/user
+```
+
+**Response** (Authenticated):
+```json
+{
+  "id": "user-uuid-here",
+  "email": "user@example.com",
+  "firstName": "John",
+  "lastName": "Doe",
+  "role": "Admin",
+  "isActive": true,
+  "isLocked": false,
+  "lastLoginAt": "2024-12-05T10:30:00Z"
+}
+```
+
+**Response** (Not Authenticated):
+```
+HTTP 401 Unauthorized
+```
+
+---
+
+## User Management
+
+### List All Users
+
+```http
+GET /api/users
+```
+
+**Authorization**: Authenticated users
+
+**Response**:
+```json
+[
+  {
+    "id": "user-id",
+    "email": "user@example.com",
+    "firstName": "John",
+    "lastName": "Doe",
+    "role": "Analyst",
+    "department": "Revenue Cycle",
+    "isActive": true,
+    "isLocked": false,
+    "createdAt": "2024-12-01T00:00:00Z"
+  }
+]
+```
+
+### Get User by ID
+
+```http
+GET /api/users/:id
+```
+
+**Parameters**:
+| Name | Type | Description |
+|------|------|-------------|
+| `id` | string | User UUID |
+
+### Create User
+
+```http
+POST /api/users
+```
+
+**Authorization**: Admin only
+
+**Request Body**:
+```json
+{
+  "email": "newuser@example.com",
+  "firstName": "Jane",
+  "lastName": "Smith",
+  "role": "Analyst",
+  "department": "Billing",
+  "phone": "555-1234",
+  "notes": "New team member"
+}
+```
+
+**Response**: `201 Created`
+```json
+{
+  "id": "new-user-id",
+  "email": "newuser@example.com",
+  "firstName": "Jane",
+  "lastName": "Smith",
+  "role": "Analyst",
+  "isActive": true,
+  "createdAt": "2024-12-05T12:00:00Z"
+}
+```
+
+### Update User
+
+```http
+PUT /api/users/:id
+```
+
+**Authorization**: Admin (any user) or Self (own profile only)
+
+**Request Body**:
+```json
+{
+  "firstName": "Jane",
+  "lastName": "Smith-Johnson",
+  "department": "Collections",
+  "phone": "555-5678"
+}
+```
+
+### Update User Role
+
+```http
+PATCH /api/users/:id/role
+```
+
+**Authorization**: Admin only
+
+**Request Body**:
+```json
+{
+  "role": "Admin"
+}
+```
+
+**Valid Roles**: `Admin`, `Analyst`, `Viewer`
+
+### Lock User
+
+```http
+POST /api/users/:id/lock
+```
+
+**Authorization**: Admin only
+
+Locks a user account, preventing login.
+
+### Unlock User
+
+```http
+POST /api/users/:id/unlock
+```
+
+**Authorization**: Admin only
+
+### Reset User
+
+```http
+POST /api/users/:id/reset
+```
+
+**Authorization**: Admin only
+
+Clears login attempts and unlocks the account.
+
+### Activate User
+
+```http
+POST /api/users/:id/activate
+```
+
+**Authorization**: Admin only
+
+### Deactivate User
+
+```http
+POST /api/users/:id/deactivate
+```
+
+**Authorization**: Admin only
+
+Soft-deletes the user (sets `isActive = false`).
+
+### Delete User
+
+```http
+DELETE /api/users/:id
+```
+
+**Authorization**: Admin only
+
+Permanently deletes the user account.
+
+---
+
+## Charges
+
+### List All Charges
+
+```http
+GET /api/charges
+```
+
+**Response**:
+```json
+[
+  {
+    "id": 1,
+    "chargeId": 12345,
+    "cptCode": "99213",
+    "description": "Office Visit",
+    "chargeAmount": "150.00",
+    "payment": "100.00",
+    "adjustment": "25.00",
+    "dueAmount": "25.00",
+    "denialAmount": "0.00",
+    "patientName": "John Doe",
+    "insuranceCompanyName": "Blue Cross",
+    "reasonCode1": "CO-45",
+    "reasonCode2": null,
+    "remarkCode1": "MA04",
+    "claimStatus": "Paid"
+  }
+]
+```
+
+### Get Charge by ID
+
+```http
+GET /api/charges/:id
+```
+
+**Parameters**:
+| Name | Type | Description |
+|------|------|-------------|
+| `id` | integer | Charge ID |
+
+### Search Charges
+
+```http
+GET /api/charges/search?q=:query
+```
+
+**Parameters**:
+| Name | Type | Description |
+|------|------|-------------|
+| `q` | string | Search query (patient name, billing ID, CPT) |
+
+### Create Charge
+
+```http
+POST /api/charges
+```
+
+**Request Body**: Full charge object (see schema documentation)
+
+### Update Charge
+
+```http
+PATCH /api/charges/:id
+```
+
+**Request Body**:
+```json
+{
+  "reviewNeeded": true,
+  "reviewComments": "Need to verify authorization",
+  "assignedTo": "analyst@example.com"
+}
+```
+
+---
+
+## Denials
+
+### List Denials
+
+```http
+GET /api/denials
+```
+
+Returns charges classified as denials (with denial_amount > 0 or matching denial rules).
+
+### Get Denials Summary
+
+```http
+GET /api/denials/summary
+```
+
+**Query Parameters**:
+| Name | Type | Description |
+|------|------|-------------|
+| `fromDate` | string | Start date (YYYY-MM-DD) |
+| `toDate` | string | End date (YYYY-MM-DD) |
+| `payer` | string | Filter by payer name |
+| `carcCode` | string | Filter by CARC code |
+| `rarcCode` | string | Filter by RARC code |
+
+**Response**:
+```json
+{
+  "actualDenials": { "count": 150, "amount": 45000.00 },
+  "patientResponsibility": { "count": 200, "amount": 12000.00 },
+  "denialRate": 8.5,
+  "avgResolutionDays": 25,
+  "topDenialReason": { 
+    "code": "CO-45", 
+    "description": "Charge exceeds fee schedule", 
+    "count": 45 
+  },
+  "pendingReview": 12
+}
+```
+
+### Search Denials with Pagination
+
+```http
+GET /api/denials/search
+```
+
+**Query Parameters**:
+| Name | Type | Description |
+|------|------|-------------|
+| `search` | string | Text search |
+| `fromDate` | string | Start date |
+| `toDate` | string | End date |
+| `payer` | string | Payer filter |
+| `status` | string | Claim status |
+| `severity` | string | Denial severity |
+| `carcCode` | string | CARC code filter |
+| `rarcCode` | string | RARC code filter |
+| `page` | integer | Page number (default: 1) |
+| `pageSize` | integer | Results per page (default: 50) |
+
+**Response**:
+```json
+{
+  "data": [...charges],
+  "total": 500,
+  "page": 1,
+  "pageSize": 50
+}
+```
+
+---
+
+## CARC Codes
+
+### List All CARC Codes
+
+```http
+GET /api/carc
+```
+
+**Response**:
+```json
+[
+  {
+    "carcCode": "1",
+    "description": "Deductible Amount",
+    "isActive": true,
+    "addedDate": "2024-01-01T00:00:00Z",
+    "sourceVersion": "X12 8010"
+  }
+]
+```
+
+### Get CARC Code
+
+```http
+GET /api/carc/:code
+```
+
+### Create CARC Code
+
+```http
+POST /api/carc
+```
+
+**Request Body**:
+```json
+{
+  "carcCode": "999",
+  "description": "Custom Reason Code",
+  "isActive": true,
+  "sourceVersion": "Custom"
+}
+```
+
+### Update CARC Code
+
+```http
+PATCH /api/carc/:code
+```
+
+### Delete CARC Code
+
+```http
+DELETE /api/carc/:code
+```
+
+---
+
+## RARC Codes
+
+### List All RARC Codes
+
+```http
+GET /api/rarc
+```
+
+### Get RARC Code
+
+```http
+GET /api/rarc/:code
+```
+
+### Create RARC Code
+
+```http
+POST /api/rarc
+```
+
+**Request Body**:
+```json
+{
+  "rarcCode": "MA999",
+  "description": "Custom Remark Code",
+  "isActive": true
+}
+```
+
+### Update RARC Code
+
+```http
+PATCH /api/rarc/:code
+```
+
+### Delete RARC Code
+
+```http
+DELETE /api/rarc/:code
+```
+
+---
+
+## CARC-RARC Links
+
+### List All Links
+
+```http
+GET /api/carc-rarc-links
+```
+
+### List Links with Actions
+
+```http
+GET /api/carc-rarc-links/with-actions
+```
+
+Returns all links with their associated action recommendations and code descriptions.
+
+**Response**:
+```json
+[
+  {
+    "carcCode": "CO-45",
+    "rarcCode": "MA04",
+    "isDenial": true,
+    "category": "Fee Schedule",
+    "carcDescription": "Charge exceeds fee schedule maximum",
+    "rarcDescription": "Secondary payment is based on...",
+    "actions": [
+      {
+        "id": 1,
+        "actionOrder": 1,
+        "actionText": "Review contracted rates"
+      }
+    ]
+  }
+]
+```
+
+### Create Link
+
+```http
+POST /api/carc-rarc-links
+```
+
+**Request Body**:
+```json
+{
+  "carcCode": "CO-45",
+  "rarcCode": "MA04"
+}
+```
+
+### Update Link
+
+```http
+PATCH /api/carc-rarc-links/:carcCode/:rarcCode
+```
+
+**Request Body**:
+```json
+{
+  "isDenial": true,
+  "requiresZeroPayment": false,
+  "category": "Fee Schedule",
+  "notes": "Common for outpatient services"
+}
+```
+
+### Delete Link
+
+```http
+DELETE /api/carc-rarc-links/:carcCode/:rarcCode
+```
+
+---
+
+## CARC-RARC Actions
+
+### Get Actions for Code Pair
+
+```http
+GET /api/carc-rarc-actions/:carcCode/:rarcCode
+```
+
+**Response**:
+```json
+[
+  {
+    "id": 1,
+    "carcCode": "CO-45",
+    "rarcCode": "MA04",
+    "actionOrder": 1,
+    "actionText": "Review the contracted fee schedule",
+    "isActive": true
+  },
+  {
+    "id": 2,
+    "carcCode": "CO-45",
+    "rarcCode": "MA04",
+    "actionOrder": 2,
+    "actionText": "Verify correct CPT code was billed",
+    "isActive": true
+  }
+]
+```
+
+### Create Action
+
+```http
+POST /api/carc-rarc-actions
+```
+
+**Request Body**:
+```json
+{
+  "carcCode": "CO-45",
+  "rarcCode": "MA04",
+  "actionOrder": 3,
+  "actionText": "File appeal if amount exceeds threshold"
+}
+```
+
+### Batch Create Actions
+
+```http
+POST /api/carc-rarc-actions/batch
+```
+
+**Request Body**:
+```json
+{
+  "carcCode": "CO-45",
+  "rarcCode": "MA04",
+  "actions": [
+    { "actionOrder": 1, "actionText": "Step 1" },
+    { "actionOrder": 2, "actionText": "Step 2" },
+    { "actionOrder": 3, "actionText": "Step 3" }
+  ]
+}
+```
+
+### Update Action
+
+```http
+PATCH /api/carc-rarc-actions/:id
+```
+
+### Delete Action
+
+```http
+DELETE /api/carc-rarc-actions/:id
+```
+
+---
+
+## Denial Rules
+
+### List All Rules
+
+```http
+GET /api/denial-rules
+```
+
+**Response**:
+```json
+[
+  {
+    "id": 1,
+    "carcCode": "CO-45",
+    "rarcCode": "MA04",
+    "groupCode": null,
+    "isDenial": true,
+    "category": "Fee Schedule",
+    "priority": 10,
+    "isActive": true,
+    "notes": "Always a denial"
+  }
+]
+```
+
+### Get Rule by ID
+
+```http
+GET /api/denial-rules/:id
+```
+
+### Create Rule
+
+```http
+POST /api/denial-rules
+```
+
+**Request Body**:
+```json
+{
+  "carcCode": "16",
+  "rarcCode": null,
+  "isDenial": true,
+  "category": "Missing Information",
+  "priority": 5,
+  "notes": "Applies to any RARC with CARC 16"
+}
+```
+
+### Update Rule
+
+```http
+PATCH /api/denial-rules/:id
+```
+
+### Delete Rule
+
+```http
+DELETE /api/denial-rules/:id
+```
+
+### Check If Denial
+
+```http
+GET /api/denial-rules/check?carcCode=:carc&rarcCode=:rarc
+```
+
+Returns whether the given code combination is classified as a denial.
+
+**Response**:
+```json
+{
+  "isDenial": true
+}
+```
+
+---
+
+## LLM Settings
+
+### Get LLM Settings
+
+```http
+GET /api/settings/llm
+```
+
+**Response**:
+```json
+{
+  "settings": {
+    "id": 1,
+    "provider": "openai",
+    "model": "gpt-4o-mini",
+    "temperature": "0.70",
+    "maxTokens": 1000,
+    "systemPrompt": "You are a medical billing specialist...",
+    "isActive": true
+  },
+  "apiKeyConfigured": true
+}
+```
+
+### Update LLM Settings
+
+```http
+POST /api/settings/llm
+```
+
+**Request Body**:
+```json
+{
+  "provider": "openai",
+  "model": "gpt-4o-mini",
+  "temperature": 0.7,
+  "maxTokens": 1000,
+  "systemPrompt": "Custom system prompt..."
+}
+```
+
+### Test LLM Connection
+
+```http
+POST /api/settings/llm/test
+```
+
+**Response**:
+```json
+{
+  "success": true,
+  "message": "Successfully connected to OpenAI API"
+}
+```
+
+---
+
+## LLM Actions
+
+### Generate AI Recommendations
+
+```http
+POST /api/llm/generate-actions
+```
+
+**Request Body**:
+```json
+{
+  "carcCode": "CO-45",
+  "rarcCode": "MA04",
+  "carcDescription": "Charge exceeds fee schedule",
+  "rarcDescription": "Secondary payment calculation",
+  "cptCode": "99213",
+  "cptDescription": "Office visit, level 3",
+  "icdCodes": ["Z00.00", "E11.9"],
+  "modifiers": ["25"],
+  "placeOfService": "11",
+  "chargeAmount": "150.00",
+  "denialAmount": "50.00",
+  "payerName": "Blue Cross Blue Shield",
+  "skipCache": false
+}
+```
+
+**Response**:
+```json
+{
+  "response": "## Analysis of Denial...\n\n### Root Cause...",
+  "cached": false,
+  "model": "openai/gpt-4o-mini",
+  "responseTimeMs": 1234
+}
+```
+
+---
+
+## AI Denial Assistant
+
+### Get Denial Insights
+
+```http
+GET /api/ai/denial-insights
+```
+
+**Response**:
+```json
+{
+  "topReasons": [
+    { "carcCode": "CO-45", "description": "Charge exceeds fee schedule", "count": 150 }
+  ],
+  "totalDenials": 500,
+  "totalAmount": 125000.00,
+  "highPriorityAmount": 45000.00,
+  "appealableAmount": 80000.00
+}
+```
+
+### Chat with AI Assistant
+
+```http
+POST /api/ai/denial-chat
+```
+
+**Request Body**:
+```json
+{
+  "question": "What are my top denial reasons this month?",
+  "messages": [
+    { "role": "user", "content": "Previous question" },
+    { "role": "assistant", "content": "Previous response" }
+  ]
+}
+```
+
+**Response**:
+```json
+{
+  "answer": "Based on your denial data...",
+  "model": "gpt-4o-mini",
+  "provider": "openai",
+  "responseTimeMs": 1500,
+  "tokenUsage": 850,
+  "context": {
+    "totalDenials": 500,
+    "totalAmount": 125000.00
+  }
+}
+```
+
+---
+
+## Error Responses
+
+All endpoints return errors in this format:
+
+```json
+{
+  "message": "Error description"
+}
+```
+
+### HTTP Status Codes
+
+| Code | Description |
+|------|-------------|
+| 200 | Success |
+| 201 | Created |
+| 400 | Bad Request (invalid input) |
+| 401 | Unauthorized (not authenticated) |
+| 403 | Forbidden (insufficient permissions) |
+| 404 | Not Found |
+| 409 | Conflict (e.g., duplicate email) |
+| 500 | Internal Server Error |
+
+---
+
+## Postman Collection
+
+Import this collection into Postman for quick API testing:
+
+```json
+{
+  "info": {
+    "name": "DenialFlow API",
+    "description": "Medical Denial Management API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "https://your-app.replit.app"
+    }
+  ],
+  "item": [
+    {
+      "name": "Authentication",
+      "item": [
+        {
+          "name": "Get Current User",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/auth/user"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Users",
+      "item": [
+        {
+          "name": "List Users",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/users"
+          }
+        },
+        {
+          "name": "Create User",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/users",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"newuser@example.com\",\n  \"firstName\": \"Jane\",\n  \"lastName\": \"Smith\",\n  \"role\": \"Analyst\"\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Charges",
+      "item": [
+        {
+          "name": "List Charges",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/charges"
+          }
+        },
+        {
+          "name": "Get Charge",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/charges/:id"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Denials",
+      "item": [
+        {
+          "name": "List Denials",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/denials"
+          }
+        },
+        {
+          "name": "Get Denial Summary",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/denials/summary"
+          }
+        }
+      ]
+    },
+    {
+      "name": "CARC Codes",
+      "item": [
+        {
+          "name": "List CARC Codes",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/carc"
+          }
+        },
+        {
+          "name": "Create CARC Code",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/carc",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"carcCode\": \"999\",\n  \"description\": \"Custom Code\"\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "RARC Codes",
+      "item": [
+        {
+          "name": "List RARC Codes",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/rarc"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Denial Rules",
+      "item": [
+        {
+          "name": "List Rules",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/denial-rules"
+          }
+        },
+        {
+          "name": "Create Rule",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/denial-rules",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"carcCode\": \"16\",\n  \"isDenial\": true,\n  \"category\": \"Missing Information\"\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "LLM",
+      "item": [
+        {
+          "name": "Get LLM Settings",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/settings/llm"
+          }
+        },
+        {
+          "name": "Generate AI Actions",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/llm/generate-actions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"carcCode\": \"CO-45\",\n  \"rarcCode\": \"MA04\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Chat with AI",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/ai/denial-chat",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"question\": \"What does CARC code 16 mean?\",\n  \"messages\": []\n}"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
+```
+
+---
+
+## Rate Limiting
+
+Currently, there are no rate limits imposed. For production deployments, consider implementing rate limiting based on your usage patterns.
+
+---
+
+## Changelog
+
+| Version | Date | Changes |
+|---------|------|---------|
+| 1.0.0 | 2024-12 | Initial API release |
+| 1.1.0 | 2024-12 | Added user management endpoints |
+| 1.2.0 | 2024-12 | Added LLM and AI Assistant endpoints |

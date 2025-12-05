@@ -382,3 +382,54 @@ export const denialRule = pgTable("denial_rule", {
 
 export type DenialRule = typeof denialRule.$inferSelect;
 export type InsertDenialRule = typeof denialRule.$inferInsert;
+
+// =============================================
+// API Keys for External Integrations
+// =============================================
+
+// API Key scopes for permission levels
+export const apiKeyScopes = ['read_only', 'read_write', 'admin'] as const;
+export type ApiKeyScope = typeof apiKeyScopes[number];
+
+// API Key status
+export const apiKeyStatuses = ['active', 'revoked', 'expired'] as const;
+export type ApiKeyStatus = typeof apiKeyStatuses[number];
+
+// 10. API Keys Table - Secure API keys with rotation support
+export const apiKeys = pgTable("api_keys", {
+  id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+  name: varchar("name", { length: 100 }).notNull(),
+  description: text("description"),
+  prefix: varchar("prefix", { length: 12 }).notNull().unique(),
+  hashedKey: varchar("hashed_key", { length: 255 }).notNull(),
+  scope: varchar("scope", { length: 20 }).notNull().default("read_only"),
+  status: varchar("status", { length: 20 }).notNull().default("active"),
+  userId: varchar("user_id", { length: 255 }).notNull().references(() => users.id),
+  createdBy: varchar("created_by", { length: 255 }).notNull(),
+  expiresAt: timestamp("expires_at"),
+  lastUsedAt: timestamp("last_used_at"),
+  usageCount: integer("usage_count").notNull().default(0),
+  rotatedFrom: uuid("rotated_from"),
+  rotationGraceUntil: timestamp("rotation_grace_until"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  index("idx_api_keys_prefix_status").on(table.prefix, table.status),
+  index("idx_api_keys_user").on(table.userId),
+  index("idx_api_keys_status").on(table.status),
+]);
+
+export type ApiKey = typeof apiKeys.$inferSelect;
+export type InsertApiKey = typeof apiKeys.$inferInsert;
+
+export const insertApiKeySchema = createInsertSchema(apiKeys).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+  lastUsedAt: true,
+  usageCount: true,
+  hashedKey: true,
+  prefix: true,
+});
+
+export type CreateApiKeyInput = z.infer<typeof insertApiKeySchema>;
