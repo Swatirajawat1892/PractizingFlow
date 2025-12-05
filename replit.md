@@ -146,6 +146,13 @@ Preferred communication style: Simple, everyday language.
 - Response caching in `carc_rarc_llm_cache` table to minimize API costs
 - Settings stored in `llm_settings` database table per-user
 
+**Denial Rules Management**
+- Configure which CARC+RARC combinations should be classified as denials
+- Rules can apply to specific CARC+RARC pairs or to any RARC with a given CARC
+- Categories for organizing rules (Medical Necessity, Authorization Required, etc.)
+- Priority ordering and active/inactive status for rule management
+- Quick toggle switch for denial status changes
+
 **Optional Integrations**
 - The attached_assets folder contains SQL Server schema definitions, suggesting potential data migration from legacy SQL Server systems
 - Schema indicates healthcare billing system integration (CPT codes, claim IDs, remittance data)

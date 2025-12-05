@@ -364,12 +364,12 @@ export default function DenialRulesPage() {
             </div>
             <div>
               <Label>Category</Label>
-              <Select value={filterCategory} onValueChange={setFilterCategory}>
+              <Select value={filterCategory || "_all"} onValueChange={(v) => setFilterCategory(v === "_all" ? "" : v)}>
                 <SelectTrigger data-testid="select-category-filter">
                   <SelectValue placeholder="All Categories" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="">All Categories</SelectItem>
+                  <SelectItem value="_all">All Categories</SelectItem>
                   {CATEGORIES.map(cat => (
                     <SelectItem key={cat} value={cat}>{cat}</SelectItem>
                   ))}
@@ -574,14 +574,14 @@ export default function DenialRulesPage() {
               <div className="space-y-2">
                 <Label htmlFor="rarcCode">RARC Code (Optional)</Label>
                 <Select
-                  value={ruleForm.rarcCode}
-                  onValueChange={(v) => setRuleForm({ ...ruleForm, rarcCode: v })}
+                  value={ruleForm.rarcCode || "_any"}
+                  onValueChange={(v) => setRuleForm({ ...ruleForm, rarcCode: v === "_any" ? "" : v })}
                 >
                   <SelectTrigger data-testid="select-rarc">
                     <SelectValue placeholder="Any RARC" />
                   </SelectTrigger>
                   <SelectContent className="max-h-[300px]">
-                    <SelectItem value="">Any RARC</SelectItem>
+                    <SelectItem value="_any">Any RARC</SelectItem>
                     {rarcs.map(r => (
                       <SelectItem key={r.rarcCode} value={r.rarcCode}>
                         <span className="font-mono">{r.rarcCode}</span>
@@ -599,14 +599,14 @@ export default function DenialRulesPage() {
               <div className="space-y-2">
                 <Label htmlFor="groupCode">Group Code</Label>
                 <Select
-                  value={ruleForm.groupCode}
-                  onValueChange={(v) => setRuleForm({ ...ruleForm, groupCode: v })}
+                  value={ruleForm.groupCode || "_none"}
+                  onValueChange={(v) => setRuleForm({ ...ruleForm, groupCode: v === "_none" ? "" : v })}
                 >
                   <SelectTrigger data-testid="select-group">
                     <SelectValue placeholder="Select Group" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="">None</SelectItem>
+                    <SelectItem value="_none">None</SelectItem>
                     {GROUP_CODES.map(g => (
                       <SelectItem key={g.code} value={g.code}>
                         <span className="font-mono">{g.code}</span>
@@ -619,14 +619,14 @@ export default function DenialRulesPage() {
               <div className="space-y-2">
                 <Label htmlFor="category">Category</Label>
                 <Select
-                  value={ruleForm.category}
-                  onValueChange={(v) => setRuleForm({ ...ruleForm, category: v })}
+                  value={ruleForm.category || "_none"}
+                  onValueChange={(v) => setRuleForm({ ...ruleForm, category: v === "_none" ? "" : v })}
                 >
                   <SelectTrigger data-testid="select-category">
                     <SelectValue placeholder="Select Category" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="">None</SelectItem>
+                    <SelectItem value="_none">None</SelectItem>
                     {CATEGORIES.map(cat => (
                       <SelectItem key={cat} value={cat}>{cat}</SelectItem>
                     ))}
