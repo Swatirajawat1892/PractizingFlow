@@ -4,6 +4,7 @@ import { storage } from "./storage";
 import { setupAuth, isAuthenticated } from "./localAuth";
 import { sessionOrApiKeyAuth, apiKeyAuth, type ApiKeyAuthRequest } from "./apiKeyAuth";
 import { apiKeyScopes, type ApiKeyScope, loginSchema, forgotPasswordSchema, resetPasswordSchema, registerUserSchema } from "@shared/schema";
+import { sendEmail, buildPasswordResetEmail } from "./email";
 
 export async function registerRoutes(app: Express): Promise<Server> {
   // Auth middleware
@@ -54,8 +55,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const tokenData = await storage.createPasswordResetToken(email);
 
       if (tokenData) {
+        const user = await storage.getUserByEmail(email);
         const resetLink = `${req.protocol}://${req.get('host')}/reset-password?token=${tokenData.token}&email=${encodeURIComponent(email)}`;
-        console.log(`Password reset link for ${email}: ${resetLink}`);
+        const userName = user?.firstName || undefined;
+        
+        const emailContent = buildPasswordResetEmail(resetLink, userName);
+        await sendEmail({
+          to: email,
+          subject: "Reset Your DenialFlow Password",
+          html: emailContent.html,
+          text: emailContent.text,
+        });
       }
 
       res.json({ message: "If an account exists with this email, you will receive a password reset link." });
