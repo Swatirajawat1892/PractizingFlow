@@ -968,7 +968,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/payers', isAuthenticated, async (req, res) => {
     try {
       const charges = await storage.getAllCharges();
-      const payers = [...new Set(charges.map(c => c.insuranceCompanyName).filter(Boolean))].sort();
+      const payers = Array.from(new Set(charges.map(c => c.insuranceCompanyName).filter(Boolean))).sort();
       res.json(payers);
     } catch (error) {
       console.error("Error fetching payers:", error);
@@ -1340,7 +1340,7 @@ Format your response as clear, organized sections.`;
 
       // Get LLM settings
       const settings = await storage.getLlmSettings();
-      if (!settings || !settings.isEnabled) {
+      if (!settings || !settings.isActive) {
         return res.status(400).json({ message: "LLM is not configured. Please set up your API key in Settings > LLM Settings." });
       }
 

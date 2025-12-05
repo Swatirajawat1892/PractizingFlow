@@ -153,6 +153,16 @@ export interface IStorage {
   getTopDenialReasons(limit?: number): Promise<Array<{ carcCode: string; description: string; count: number }>>;
   getRecoveryPotential(): Promise<{ highPriorityAmount: number; appealableAmount: number; totalDenials: number; totalAmount: number }>;
   getDenialSamples(limit?: number): Promise<Array<{ cptCode: string; carcCode: string; rarcCode: string; payer: string; amount: string; aging: string }>>;
+  
+  // Enhanced AI Analytics - No PHI
+  getDenialsByProvider(limit?: number): Promise<Array<{ providerName: string; providerId: number | null; denialCount: number; totalAmount: number }>>;
+  getDenialsByCptCode(limit?: number): Promise<Array<{ cptCode: string; description: string | null; denialCount: number; totalAmount: number }>>;
+  getDenialsByPayer(limit?: number): Promise<Array<{ payerName: string; denialCount: number; totalAmount: number; claimCount: number; denialRate: number }>>;
+  getDenialsByFacility(limit?: number): Promise<Array<{ facilityName: string; facilityId: number | null; denialCount: number; totalAmount: number }>>;
+  getDenialsByAgingBucket(): Promise<Array<{ agingBucket: string; denialCount: number; totalAmount: number }>>;
+  getDenialTrends(months?: number): Promise<Array<{ month: string; denialCount: number; totalAmount: number; claimCount: number }>>;
+  getDenialsByRarcCode(limit?: number): Promise<Array<{ rarcCode: string; description: string; denialCount: number; totalAmount: number }>>;
+  getComprehensiveAnalytics(): Promise<DenialAnalytics>;
 
   // API Key operations
   createApiKey(data: { name: string; description?: string; scope: ApiKeyScope; userId: string; createdBy: string; expiresAt?: Date }): Promise<{ key: ApiKey; rawKey: string }>;
@@ -189,6 +199,24 @@ export interface DenialsSummary {
   avgResolutionDays: number;
   topDenialReason: { code: string; description: string; count: number } | null;
   pendingReview: number;
+}
+
+export interface DenialAnalytics {
+  summary: {
+    totalDenials: number;
+    totalAmount: number;
+    avgDenialAmount: number;
+    highPriorityAmount: number;
+    appealableAmount: number;
+  };
+  byProvider: Array<{ providerName: string; providerId: number | null; denialCount: number; totalAmount: number }>;
+  byCptCode: Array<{ cptCode: string; description: string | null; denialCount: number; totalAmount: number }>;
+  byPayer: Array<{ payerName: string; denialCount: number; totalAmount: number; claimCount: number; denialRate: number }>;
+  byFacility: Array<{ facilityName: string; facilityId: number | null; denialCount: number; totalAmount: number }>;
+  byAgingBucket: Array<{ agingBucket: string; denialCount: number; totalAmount: number }>;
+  byRarcCode: Array<{ rarcCode: string; description: string; denialCount: number; totalAmount: number }>;
+  byCarcCode: Array<{ carcCode: string; description: string; count: number }>;
+  trends: Array<{ month: string; denialCount: number; totalAmount: number; claimCount: number }>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -1001,6 +1029,224 @@ export class DatabaseStorage implements IStorage {
       amount: s.amount || '0',
       aging: s.aging || 'Unknown'
     }));
+  }
+
+  // =============================================
+  // Enhanced AI Analytics - No PHI
+  // =============================================
+
+  async getDenialsByProvider(limit: number = 10): Promise<Array<{ providerName: string; providerId: number | null; denialCount: number; totalAmount: number }>> {
+    const results = await db
+      .select({
+        providerName: chargesReportData.performingProviderName,
+        providerId: chargesReportData.performingProviderId,
+        denialCount: sql<number>`count(*)::int`,
+        totalAmount: sql<number>`COALESCE(sum(CAST(${chargesReportData.denialAmount} AS numeric)), 0)::numeric`
+      })
+      .from(chargesReportData)
+      .where(and(
+        eq(chargesReportData.denial, "Yes"),
+        sql`${chargesReportData.performingProviderName} IS NOT NULL`
+      ))
+      .groupBy(chargesReportData.performingProviderName, chargesReportData.performingProviderId)
+      .orderBy(desc(sql`count(*)`))
+      .limit(limit);
+
+    return results.map(r => ({
+      providerName: r.providerName || 'Unknown',
+      providerId: r.providerId,
+      denialCount: r.denialCount,
+      totalAmount: Number(r.totalAmount || 0)
+    }));
+  }
+
+  async getDenialsByCptCode(limit: number = 10): Promise<Array<{ cptCode: string; description: string | null; denialCount: number; totalAmount: number }>> {
+    const results = await db
+      .select({
+        cptCode: chargesReportData.cptCode,
+        description: chargesReportData.description,
+        denialCount: sql<number>`count(*)::int`,
+        totalAmount: sql<number>`COALESCE(sum(CAST(${chargesReportData.denialAmount} AS numeric)), 0)::numeric`
+      })
+      .from(chargesReportData)
+      .where(and(
+        eq(chargesReportData.denial, "Yes"),
+        sql`${chargesReportData.cptCode} IS NOT NULL`
+      ))
+      .groupBy(chargesReportData.cptCode, chargesReportData.description)
+      .orderBy(desc(sql`COALESCE(sum(CAST(${chargesReportData.denialAmount} AS numeric)), 0)`))
+      .limit(limit);
+
+    return results.map(r => ({
+      cptCode: r.cptCode || 'Unknown',
+      description: r.description,
+      denialCount: r.denialCount,
+      totalAmount: Number(r.totalAmount || 0)
+    }));
+  }
+
+  async getDenialsByPayer(limit: number = 10): Promise<Array<{ payerName: string; denialCount: number; totalAmount: number; claimCount: number; denialRate: number }>> {
+    const results = await db
+      .select({
+        payerName: chargesReportData.insuranceCompanyName,
+        denialCount: sql<number>`count(CASE WHEN ${chargesReportData.denial} = 'Yes' THEN 1 END)::int`,
+        totalAmount: sql<number>`COALESCE(sum(CASE WHEN ${chargesReportData.denial} = 'Yes' THEN CAST(${chargesReportData.denialAmount} AS numeric) ELSE 0 END), 0)::numeric`,
+        claimCount: sql<number>`count(*)::int`
+      })
+      .from(chargesReportData)
+      .where(sql`${chargesReportData.insuranceCompanyName} IS NOT NULL`)
+      .groupBy(chargesReportData.insuranceCompanyName)
+      .orderBy(desc(sql`count(CASE WHEN ${chargesReportData.denial} = 'Yes' THEN 1 END)`))
+      .limit(limit);
+
+    return results.map(r => ({
+      payerName: r.payerName || 'Unknown',
+      denialCount: r.denialCount,
+      totalAmount: Number(r.totalAmount || 0),
+      claimCount: r.claimCount,
+      denialRate: r.claimCount > 0 ? Math.round((r.denialCount / r.claimCount) * 10000) / 100 : 0
+    }));
+  }
+
+  async getDenialsByFacility(limit: number = 10): Promise<Array<{ facilityName: string; facilityId: number | null; denialCount: number; totalAmount: number }>> {
+    const results = await db
+      .select({
+        facilityName: chargesReportData.performingFacilityName,
+        facilityId: chargesReportData.performingFacilityId,
+        denialCount: sql<number>`count(*)::int`,
+        totalAmount: sql<number>`COALESCE(sum(CAST(${chargesReportData.denialAmount} AS numeric)), 0)::numeric`
+      })
+      .from(chargesReportData)
+      .where(and(
+        eq(chargesReportData.denial, "Yes"),
+        sql`${chargesReportData.performingFacilityName} IS NOT NULL`
+      ))
+      .groupBy(chargesReportData.performingFacilityName, chargesReportData.performingFacilityId)
+      .orderBy(desc(sql`count(*)`))
+      .limit(limit);
+
+    return results.map(r => ({
+      facilityName: r.facilityName || 'Unknown',
+      facilityId: r.facilityId,
+      denialCount: r.denialCount,
+      totalAmount: Number(r.totalAmount || 0)
+    }));
+  }
+
+  async getDenialsByAgingBucket(): Promise<Array<{ agingBucket: string; denialCount: number; totalAmount: number }>> {
+    const results = await db
+      .select({
+        agingBucket: chargesReportData.aging,
+        denialCount: sql<number>`count(*)::int`,
+        totalAmount: sql<number>`COALESCE(sum(CAST(${chargesReportData.denialAmount} AS numeric)), 0)::numeric`
+      })
+      .from(chargesReportData)
+      .where(eq(chargesReportData.denial, "Yes"))
+      .groupBy(chargesReportData.aging)
+      .orderBy(chargesReportData.aging);
+
+    return results.map(r => ({
+      agingBucket: r.agingBucket || 'Unknown',
+      denialCount: r.denialCount,
+      totalAmount: Number(r.totalAmount || 0)
+    }));
+  }
+
+  async getDenialTrends(months: number = 6): Promise<Array<{ month: string; denialCount: number; totalAmount: number; claimCount: number }>> {
+    const results = await db
+      .select({
+        month: sql<string>`TO_CHAR(${chargesReportData.chargePostDate}, 'YYYY-MM')`,
+        denialCount: sql<number>`count(CASE WHEN ${chargesReportData.denial} = 'Yes' THEN 1 END)::int`,
+        totalAmount: sql<number>`COALESCE(sum(CASE WHEN ${chargesReportData.denial} = 'Yes' THEN CAST(${chargesReportData.denialAmount} AS numeric) ELSE 0 END), 0)::numeric`,
+        claimCount: sql<number>`count(*)::int`
+      })
+      .from(chargesReportData)
+      .where(sql`${chargesReportData.chargePostDate} >= CURRENT_DATE - INTERVAL '${sql.raw(months.toString())} months'`)
+      .groupBy(sql`TO_CHAR(${chargesReportData.chargePostDate}, 'YYYY-MM')`)
+      .orderBy(sql`TO_CHAR(${chargesReportData.chargePostDate}, 'YYYY-MM')`);
+
+    return results.map(r => ({
+      month: r.month || 'Unknown',
+      denialCount: r.denialCount,
+      totalAmount: Number(r.totalAmount || 0),
+      claimCount: r.claimCount
+    }));
+  }
+
+  async getDenialsByRarcCode(limit: number = 10): Promise<Array<{ rarcCode: string; description: string; denialCount: number; totalAmount: number }>> {
+    const results = await db
+      .select({
+        rarcCode: chargesReportData.remarkCode1,
+        denialCount: sql<number>`count(*)::int`,
+        totalAmount: sql<number>`COALESCE(sum(CAST(${chargesReportData.denialAmount} AS numeric)), 0)::numeric`
+      })
+      .from(chargesReportData)
+      .where(and(
+        eq(chargesReportData.denial, "Yes"),
+        sql`${chargesReportData.remarkCode1} IS NOT NULL`
+      ))
+      .groupBy(chargesReportData.remarkCode1)
+      .orderBy(desc(sql`count(*)`))
+      .limit(limit);
+
+    // Enrich with RARC descriptions
+    const enrichedResults = await Promise.all(
+      results.map(async (r) => {
+        const rarcInfo = r.rarcCode ? await this.getRarcByCode(r.rarcCode.replace(/^[A-Z]+-/, '')) : null;
+        return {
+          rarcCode: r.rarcCode || 'Unknown',
+          description: rarcInfo?.description || 'Unknown remark code',
+          denialCount: r.denialCount,
+          totalAmount: Number(r.totalAmount || 0)
+        };
+      })
+    );
+
+    return enrichedResults;
+  }
+
+  async getComprehensiveAnalytics(): Promise<DenialAnalytics> {
+    const [
+      recoveryPotential,
+      byProvider,
+      byCptCode,
+      byPayer,
+      byFacility,
+      byAgingBucket,
+      byRarcCode,
+      byCarcCode,
+      trends
+    ] = await Promise.all([
+      this.getRecoveryPotential(),
+      this.getDenialsByProvider(10),
+      this.getDenialsByCptCode(10),
+      this.getDenialsByPayer(10),
+      this.getDenialsByFacility(10),
+      this.getDenialsByAgingBucket(),
+      this.getDenialsByRarcCode(10),
+      this.getTopDenialReasons(10),
+      this.getDenialTrends(6)
+    ]);
+
+    return {
+      summary: {
+        totalDenials: recoveryPotential.totalDenials,
+        totalAmount: recoveryPotential.totalAmount,
+        avgDenialAmount: recoveryPotential.totalDenials > 0 
+          ? Math.round((recoveryPotential.totalAmount / recoveryPotential.totalDenials) * 100) / 100 
+          : 0,
+        highPriorityAmount: recoveryPotential.highPriorityAmount,
+        appealableAmount: recoveryPotential.appealableAmount
+      },
+      byProvider,
+      byCptCode,
+      byPayer,
+      byFacility,
+      byAgingBucket,
+      byRarcCode,
+      byCarcCode,
+      trends
+    };
   }
 
   // =============================================
