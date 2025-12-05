@@ -1,10 +1,9 @@
-// Referenced from blueprint:javascript_log_in_with_replit
 import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
-import { setupAuth, isAuthenticated } from "./replitAuth";
+import { setupAuth, isAuthenticated } from "./localAuth";
 import { sessionOrApiKeyAuth, apiKeyAuth, type ApiKeyAuthRequest } from "./apiKeyAuth";
-import { apiKeyScopes, type ApiKeyScope } from "@shared/schema";
+import { apiKeyScopes, type ApiKeyScope, loginSchema, forgotPasswordSchema, resetPasswordSchema, registerUserSchema } from "@shared/schema";
 
 export async function registerRoutes(app: Express): Promise<Server> {
   // Auth middleware
@@ -13,12 +12,92 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Auth routes
   app.get('/api/auth/user', isAuthenticated, async (req: any, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.user.id;
       const user = await storage.getUser(userId);
       res.json(user);
     } catch (error) {
       console.error("Error fetching user:", error);
       res.status(500).json({ message: "Failed to fetch user" });
+    }
+  });
+
+  app.post('/api/auth/register', async (req, res) => {
+    try {
+      const result = registerUserSchema.safeParse(req.body);
+      if (!result.success) {
+        return res.status(400).json({ message: result.error.errors[0].message });
+      }
+
+      const { email, password, firstName, lastName } = result.data;
+
+      const existingUser = await storage.getUserByEmail(email);
+      if (existingUser) {
+        return res.status(409).json({ message: "Email already registered" });
+      }
+
+      const user = await storage.createUserWithPassword(email, password, firstName, lastName);
+      res.status(201).json({ message: "Registration successful", user: { id: user.id, email: user.email } });
+    } catch (error) {
+      console.error("Error registering user:", error);
+      res.status(500).json({ message: "Failed to register user" });
+    }
+  });
+
+  app.post('/api/auth/forgot-password', async (req, res) => {
+    try {
+      const result = forgotPasswordSchema.safeParse(req.body);
+      if (!result.success) {
+        return res.status(400).json({ message: result.error.errors[0].message });
+      }
+
+      const { email } = result.data;
+      const tokenData = await storage.createPasswordResetToken(email);
+
+      if (tokenData) {
+        const resetLink = `${req.protocol}://${req.get('host')}/reset-password?token=${tokenData.token}&email=${encodeURIComponent(email)}`;
+        console.log(`Password reset link for ${email}: ${resetLink}`);
+      }
+
+      res.json({ message: "If an account exists with this email, you will receive a password reset link." });
+    } catch (error) {
+      console.error("Error processing forgot password:", error);
+      res.status(500).json({ message: "Failed to process forgot password request" });
+    }
+  });
+
+  app.post('/api/auth/reset-password', async (req, res) => {
+    try {
+      const result = resetPasswordSchema.safeParse(req.body);
+      if (!result.success) {
+        return res.status(400).json({ message: result.error.errors[0].message });
+      }
+
+      const { token, email, password } = result.data;
+      const success = await storage.resetPasswordWithToken(email, token, password);
+
+      if (!success) {
+        return res.status(400).json({ message: "Invalid or expired reset token" });
+      }
+
+      res.json({ message: "Password reset successful" });
+    } catch (error) {
+      console.error("Error resetting password:", error);
+      res.status(500).json({ message: "Failed to reset password" });
+    }
+  });
+
+  app.post('/api/auth/validate-reset-token', async (req, res) => {
+    try {
+      const { token, email } = req.body;
+      if (!token || !email) {
+        return res.status(400).json({ valid: false, message: "Token and email are required" });
+      }
+
+      const isValid = await storage.validatePasswordResetToken(email, token);
+      res.json({ valid: isValid });
+    } catch (error) {
+      console.error("Error validating reset token:", error);
+      res.status(500).json({ valid: false, message: "Failed to validate token" });
     }
   });
 
@@ -72,7 +151,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Create new user (admin only)
   app.post('/api/users', isAuthenticated, async (req: any, res) => {
     try {
-      const currentUserId = req.user.claims.sub;
+      const currentUserId = req.user.id;
       const currentUser = await storage.getUser(currentUserId);
       
       if (currentUser?.role !== 'Admin') {
@@ -114,7 +193,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.put('/api/users/:id', isAuthenticated, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const currentUserId = req.user.claims.sub;
+      const currentUserId = req.user.id;
       const currentUser = await storage.getUser(currentUserId);
       
       // Users can update their own profile, but only admins can update others
@@ -150,7 +229,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.delete('/api/users/:id', isAuthenticated, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const currentUserId = req.user.claims.sub;
+      const currentUserId = req.user.id;
       const currentUser = await storage.getUser(currentUserId);
       
       if (currentUser?.role !== 'Admin') {
@@ -174,7 +253,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post('/api/users/:id/lock', isAuthenticated, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const currentUserId = req.user.claims.sub;
+      const currentUserId = req.user.id;
       const currentUser = await storage.getUser(currentUserId);
       
       if (currentUser?.role !== 'Admin') {
@@ -202,7 +281,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post('/api/users/:id/unlock', isAuthenticated, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const currentUserId = req.user.claims.sub;
+      const currentUserId = req.user.id;
       const currentUser = await storage.getUser(currentUserId);
       
       if (currentUser?.role !== 'Admin') {
@@ -225,7 +304,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post('/api/users/:id/reset', isAuthenticated, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const currentUserId = req.user.claims.sub;
+      const currentUserId = req.user.id;
       const currentUser = await storage.getUser(currentUserId);
       
       if (currentUser?.role !== 'Admin') {
@@ -248,7 +327,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post('/api/users/:id/deactivate', isAuthenticated, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const currentUserId = req.user.claims.sub;
+      const currentUserId = req.user.id;
       const currentUser = await storage.getUser(currentUserId);
       
       if (currentUser?.role !== 'Admin') {
@@ -276,7 +355,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post('/api/users/:id/activate', isAuthenticated, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const currentUserId = req.user.claims.sub;
+      const currentUserId = req.user.id;
       const currentUser = await storage.getUser(currentUserId);
       
       if (currentUser?.role !== 'Admin') {
@@ -1549,7 +1628,7 @@ ${contextSummary}`;
 
   app.get('/api/api-keys', isAuthenticated, async (req: any, res) => {
     try {
-      const currentUserId = req.user.claims.sub;
+      const currentUserId = req.user.id;
       const currentUser = await storage.getUser(currentUserId);
       
       if (currentUser?.role !== 'Admin') {
@@ -1571,7 +1650,7 @@ ${contextSummary}`;
   app.get('/api/api-keys/:id', isAuthenticated, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const currentUserId = req.user.claims.sub;
+      const currentUserId = req.user.id;
       const currentUser = await storage.getUser(currentUserId);
       
       if (currentUser?.role !== 'Admin') {
@@ -1595,7 +1674,7 @@ ${contextSummary}`;
 
   app.post('/api/api-keys', isAuthenticated, async (req: any, res) => {
     try {
-      const currentUserId = req.user.claims.sub;
+      const currentUserId = req.user.id;
       const currentUser = await storage.getUser(currentUserId);
       
       if (currentUser?.role !== 'Admin') {
@@ -1645,7 +1724,7 @@ ${contextSummary}`;
     try {
       const { id } = req.params;
       const { gracePeriodDays } = req.body;
-      const currentUserId = req.user.claims.sub;
+      const currentUserId = req.user.id;
       const currentUser = await storage.getUser(currentUserId);
       
       if (currentUser?.role !== 'Admin') {
@@ -1678,7 +1757,7 @@ ${contextSummary}`;
   app.post('/api/api-keys/:id/revoke', isAuthenticated, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const currentUserId = req.user.claims.sub;
+      const currentUserId = req.user.id;
       const currentUser = await storage.getUser(currentUserId);
       
       if (currentUser?.role !== 'Admin') {
@@ -1704,7 +1783,7 @@ ${contextSummary}`;
   app.delete('/api/api-keys/:id', isAuthenticated, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const currentUserId = req.user.claims.sub;
+      const currentUserId = req.user.id;
       const currentUser = await storage.getUser(currentUserId);
       
       if (currentUser?.role !== 'Admin') {
@@ -1725,7 +1804,7 @@ ${contextSummary}`;
 
   app.post('/api/api-keys/cleanup', isAuthenticated, async (req: any, res) => {
     try {
-      const currentUserId = req.user.claims.sub;
+      const currentUserId = req.user.id;
       const currentUser = await storage.getUser(currentUserId);
       
       if (currentUser?.role !== 'Admin') {
