@@ -40,9 +40,21 @@ import { eq, desc, and, or, like, sql, asc, notLike, isNull } from "drizzle-orm"
 export interface IStorage {
   // User operations - MANDATORY for Replit Auth
   getUser(id: string): Promise<User | undefined>;
+  getUserByEmail(email: string): Promise<User | undefined>;
   upsertUser(user: UpsertUser): Promise<User>;
+  createUser(user: UpsertUser): Promise<User>;
+  updateUser(id: string, data: Partial<UpsertUser>): Promise<User | undefined>;
+  deleteUser(id: string): Promise<boolean>;
   getAllUsers(): Promise<User[]>;
+  getActiveUsers(): Promise<User[]>;
   updateUserRole(id: string, role: string): Promise<User | undefined>;
+  lockUser(id: string, lockedById: string): Promise<User | undefined>;
+  unlockUser(id: string): Promise<User | undefined>;
+  resetUser(id: string): Promise<User | undefined>;
+  deactivateUser(id: string): Promise<User | undefined>;
+  activateUser(id: string): Promise<User | undefined>;
+  updateLastLogin(id: string): Promise<User | undefined>;
+  incrementLoginAttempts(id: string): Promise<User | undefined>;
   
   // Charges/Denials operations
   getAllCharges(): Promise<ChargeReportData[]>;
@@ -190,6 +202,131 @@ export class DatabaseStorage implements IStorage {
     const [user] = await db
       .update(users)
       .set({ role, updatedAt: new Date() })
+      .where(eq(users.id, id))
+      .returning();
+    return user;
+  }
+
+  async getUserByEmail(email: string): Promise<User | undefined> {
+    const [user] = await db.select().from(users).where(eq(users.email, email));
+    return user;
+  }
+
+  async createUser(userData: UpsertUser): Promise<User> {
+    const [user] = await db.insert(users).values(userData).returning();
+    return user;
+  }
+
+  async updateUser(id: string, data: Partial<UpsertUser>): Promise<User | undefined> {
+    const [user] = await db
+      .update(users)
+      .set({ ...data, updatedAt: new Date() })
+      .where(eq(users.id, id))
+      .returning();
+    return user;
+  }
+
+  async deleteUser(id: string): Promise<boolean> {
+    const result = await db.delete(users).where(eq(users.id, id));
+    return true;
+  }
+
+  async getActiveUsers(): Promise<User[]> {
+    return await db
+      .select()
+      .from(users)
+      .where(eq(users.isActive, true))
+      .orderBy(desc(users.createdAt));
+  }
+
+  async lockUser(id: string, lockedById: string): Promise<User | undefined> {
+    const [user] = await db
+      .update(users)
+      .set({
+        isLocked: true,
+        lockedAt: new Date(),
+        lockedBy: lockedById,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, id))
+      .returning();
+    return user;
+  }
+
+  async unlockUser(id: string): Promise<User | undefined> {
+    const [user] = await db
+      .update(users)
+      .set({
+        isLocked: false,
+        lockedAt: null,
+        lockedBy: null,
+        loginAttempts: 0,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, id))
+      .returning();
+    return user;
+  }
+
+  async resetUser(id: string): Promise<User | undefined> {
+    const [user] = await db
+      .update(users)
+      .set({
+        isLocked: false,
+        lockedAt: null,
+        lockedBy: null,
+        loginAttempts: 0,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, id))
+      .returning();
+    return user;
+  }
+
+  async deactivateUser(id: string): Promise<User | undefined> {
+    const [user] = await db
+      .update(users)
+      .set({
+        isActive: false,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, id))
+      .returning();
+    return user;
+  }
+
+  async activateUser(id: string): Promise<User | undefined> {
+    const [user] = await db
+      .update(users)
+      .set({
+        isActive: true,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, id))
+      .returning();
+    return user;
+  }
+
+  async updateLastLogin(id: string): Promise<User | undefined> {
+    const [user] = await db
+      .update(users)
+      .set({
+        lastLoginAt: new Date(),
+        loginAttempts: 0,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, id))
+      .returning();
+    return user;
+  }
+
+  async incrementLoginAttempts(id: string): Promise<User | undefined> {
+    const [user] = await db
+      .update(users)
+      .set({
+        loginAttempts: sql`COALESCE(${users.loginAttempts}, 0) + 1`,
+        updatedAt: new Date(),
+      })
       .where(eq(users.id, id))
       .returning();
     return user;
