@@ -1067,6 +1067,201 @@ Format your response as clear, organized sections.`;
     }
   });
 
+  // AI Denial Assistant endpoints
+  app.get('/api/ai/denial-insights', isAuthenticated, async (req, res) => {
+    try {
+      const [topReasons, recoveryPotential] = await Promise.all([
+        storage.getTopDenialReasons(5),
+        storage.getRecoveryPotential()
+      ]);
+      
+      res.json({
+        topReasons,
+        ...recoveryPotential
+      });
+    } catch (error) {
+      console.error("Error fetching denial insights:", error);
+      res.status(500).json({ message: "Failed to fetch denial insights" });
+    }
+  });
+
+  app.post('/api/ai/denial-chat', isAuthenticated, async (req, res) => {
+    try {
+      const { question, messages = [] } = req.body;
+      
+      if (!question || typeof question !== 'string') {
+        return res.status(400).json({ message: "Question is required" });
+      }
+
+      const startTime = Date.now();
+
+      // Get LLM settings
+      const settings = await storage.getLlmSettings();
+      if (!settings || !settings.isEnabled) {
+        return res.status(400).json({ message: "LLM is not configured. Please set up your API key in Settings > LLM Settings." });
+      }
+
+      const apiKey = process.env.LLM_API_KEY;
+      if (!apiKey) {
+        return res.status(400).json({ message: "LLM API key is not configured. Please add LLM_API_KEY to your secrets." });
+      }
+
+      // Gather denial context (no PHI)
+      const [topReasons, recoveryPotential, samples] = await Promise.all([
+        storage.getTopDenialReasons(10),
+        storage.getRecoveryPotential(),
+        storage.getDenialSamples(15)
+      ]);
+
+      // Build context summary for LLM
+      const contextSummary = `
+DENIAL DATA CONTEXT:
+- Total Active Denials: ${recoveryPotential.totalDenials}
+- Total Denial Amount: $${Number(recoveryPotential.totalAmount).toFixed(2)}
+- High Priority Amount (aging 61+ days or review needed): $${Number(recoveryPotential.highPriorityAmount).toFixed(2)}
+- Appealable Amount (denials with reason codes): $${Number(recoveryPotential.appealableAmount).toFixed(2)}
+
+TOP DENIAL REASONS:
+${topReasons.map((r, i) => `${i + 1}. ${r.carcCode}: ${r.description} (${r.count} denials)`).join('\n')}
+
+RECENT DENIAL SAMPLES (NO PHI):
+${samples.map(s => `- CPT: ${s.cptCode}, CARC: ${s.carcCode}, RARC: ${s.rarcCode}, Payer: ${s.payer}, Amount: $${s.amount}, Aging: ${s.aging}`).join('\n')}
+`;
+
+      const systemPrompt = settings.systemPrompt || `You are an AI Denial Management Assistant for a healthcare revenue cycle team. Your role is to:
+1. Analyze medical claim denials and identify patterns
+2. Explain CARC (Claim Adjustment Reason Codes) and RARC (Remittance Advice Remark Codes)
+3. Recommend appeal strategies and action plans
+4. Provide insights on denial trends and recovery opportunities
+5. Answer questions about medical billing and denial management
+
+IMPORTANT GUIDELINES:
+- Never mention or ask for patient personal information (names, DOB, SSN, addresses, phone numbers)
+- Focus on billing codes, amounts, aging, payers, and procedures
+- Provide actionable recommendations based on denial reason codes
+- Reference the denial context data provided to give accurate, data-driven answers
+- Be concise but thorough in your explanations
+
+${contextSummary}`;
+
+      const conversationHistory = messages.slice(-10).map((m: { role: string; content: string }) => ({
+        role: m.role,
+        content: m.content
+      }));
+
+      let llmResponse = '';
+      let tokenUsage = 0;
+
+      if (settings.provider === 'openai') {
+        const response = await fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${apiKey}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            model: settings.model || 'gpt-4o-mini',
+            messages: [
+              { role: 'system', content: systemPrompt },
+              ...conversationHistory,
+              { role: 'user', content: question }
+            ],
+            temperature: parseFloat(settings.temperature?.toString() || '0.7'),
+            max_tokens: settings.maxTokens || 1000
+          })
+        });
+
+        if (!response.ok) {
+          const errorData = await response.json();
+          throw new Error(`OpenAI API error: ${errorData.error?.message || 'Unknown error'}`);
+        }
+
+        const data = await response.json();
+        llmResponse = data.choices[0]?.message?.content || '';
+        tokenUsage = data.usage?.total_tokens || 0;
+
+      } else if (settings.provider === 'anthropic') {
+        const response = await fetch('https://api.anthropic.com/v1/messages', {
+          method: 'POST',
+          headers: {
+            'x-api-key': apiKey,
+            'anthropic-version': '2023-06-01',
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            model: settings.model || 'claude-3-haiku-20240307',
+            max_tokens: settings.maxTokens || 1000,
+            system: systemPrompt,
+            messages: [
+              ...conversationHistory,
+              { role: 'user', content: question }
+            ]
+          })
+        });
+
+        if (!response.ok) {
+          const errorData = await response.json();
+          console.error('Anthropic API error response:', JSON.stringify(errorData));
+          const errorMessage = errorData.error?.message || errorData.message || JSON.stringify(errorData);
+          throw new Error(`Anthropic API error: ${errorMessage}`);
+        }
+
+        const data = await response.json();
+        llmResponse = data.content[0]?.text || '';
+        tokenUsage = (data.usage?.input_tokens || 0) + (data.usage?.output_tokens || 0);
+
+      } else if (settings.provider === 'google') {
+        const response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${settings.model || 'gemini-1.5-flash'}:generateContent?key=${apiKey}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [
+                { 
+                  parts: [{ text: `${systemPrompt}\n\nConversation history:\n${conversationHistory.map((m: { role: string; content: string }) => `${m.role}: ${m.content}`).join('\n')}\n\nUser: ${question}` }]
+                }
+              ],
+              generationConfig: {
+                temperature: parseFloat(settings.temperature?.toString() || '0.7'),
+                maxOutputTokens: settings.maxTokens || 1000
+              }
+            })
+          }
+        );
+
+        if (!response.ok) {
+          const errorData = await response.json();
+          throw new Error(`Google AI API error: ${errorData.error?.message || 'Unknown error'}`);
+        }
+
+        const data = await response.json();
+        llmResponse = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+
+      } else {
+        throw new Error(`Unknown LLM provider: ${settings.provider}`);
+      }
+
+      const responseTimeMs = Date.now() - startTime;
+
+      res.json({
+        answer: llmResponse,
+        model: settings.model,
+        provider: settings.provider,
+        responseTimeMs,
+        tokenUsage,
+        context: {
+          totalDenials: recoveryPotential.totalDenials,
+          totalAmount: recoveryPotential.totalAmount
+        }
+      });
+
+    } catch (error: any) {
+      console.error("Error in AI denial chat:", error);
+      res.status(500).json({ message: error.message || "Failed to process chat request" });
+    }
+  });
+
   const httpServer = createServer(app);
   return httpServer;
 }
