@@ -163,7 +163,7 @@ export default function ChargeDetailsPage() {
 
   // Mutation for generating AI recommendations
   const generateAiMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (skipCache: boolean = false) => {
       setAiError(null);
       const res = await fetch('/api/llm/generate-actions', {
         method: 'POST',
@@ -174,6 +174,15 @@ export default function ChargeDetailsPage() {
           rarcCode: charge?.remarkCode1,
           carcDescription: denialActions?.carcInfo?.description,
           rarcDescription: denialActions?.rarcInfo?.description,
+          cptCode: charge?.cptCode,
+          cptDescription: charge?.description,
+          icdCodes: [charge?.icd1, charge?.icd2, charge?.icd3, charge?.icd4].filter(Boolean),
+          modifiers: [charge?.mod1, charge?.mod2].filter(Boolean),
+          placeOfService: charge?.pos,
+          chargeAmount: charge?.chargeAmount?.toString(),
+          denialAmount: charge?.denialAmount?.toString(),
+          payerName: charge?.insuranceCompanyName,
+          skipCache,
         }),
       });
       if (!res.ok) {
@@ -706,7 +715,7 @@ export default function ChargeDetailsPage() {
                     {denialActions.groupRule && (
                       <div className="p-3 bg-amber-50 rounded-lg border border-amber-200 mt-4">
                         <p className="text-xs font-medium text-amber-800 mb-1">Group Rule: {denialActions.groupRule.groupCode}</p>
-                        <p className="text-sm text-amber-700">{denialActions.groupRule.groupDescription}</p>
+                        <p className="text-sm text-amber-700">{denialActions.groupRule.hint}</p>
                       </div>
                     )}
                     
@@ -739,7 +748,7 @@ export default function ChargeDetailsPage() {
                         <Button
                           variant="outline"
                           className="w-full gap-2 border-purple-300 text-purple-700 hover:bg-purple-50"
-                          onClick={() => generateAiMutation.mutate()}
+                          onClick={() => generateAiMutation.mutate(false)}
                           disabled={generateAiMutation.isPending}
                           data-testid="button-generate-ai"
                         >
@@ -817,7 +826,7 @@ export default function ChargeDetailsPage() {
                         <Button
                           variant="default"
                           className="w-full gap-2 bg-purple-600 hover:bg-purple-700"
-                          onClick={() => generateAiMutation.mutate()}
+                          onClick={() => generateAiMutation.mutate(false)}
                           disabled={generateAiMutation.isPending}
                           data-testid="button-generate-ai"
                         >
