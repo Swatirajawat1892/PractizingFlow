@@ -718,7 +718,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Generate AI recommendations for a denial using configured LLM
   app.post('/api/llm/generate-actions', isAuthenticated, async (req, res) => {
     try {
-      const { carcCode, rarcCode, carcDescription, rarcDescription } = req.body;
+      const { 
+        carcCode, 
+        rarcCode, 
+        carcDescription, 
+        rarcDescription,
+        // Additional clinical context (no PHI)
+        cptCode,
+        cptDescription,
+        icdCodes,
+        modifiers,
+        placeOfService,
+        chargeAmount,
+        denialAmount,
+        payerName,
+        skipCache
+      } = req.body;
       
       if (!carcCode) {
         return res.status(400).json({ message: "CARC code is required" });
@@ -739,36 +754,65 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
 
-      // Check for existing cached response
-      const existingCache = await storage.getLlmCache(carcCode, rarcCode || 'none');
-      if (existingCache.length > 0) {
-        // Update usage count and return cached response
-        await storage.updateLlmCacheUsage(existingCache[0].id);
-        return res.json({ 
-          response: existingCache[0].llmResponse,
-          cached: true,
-          model: existingCache[0].llmModel
-        });
+      // Check for existing cached response (unless skipCache is true)
+      if (!skipCache) {
+        const existingCache = await storage.getLlmCache(carcCode, rarcCode || 'none');
+        if (existingCache.length > 0) {
+          // Update usage count and return cached response
+          await storage.updateLlmCacheUsage(existingCache[0].id);
+          return res.json({ 
+            response: existingCache[0].llmResponse,
+            cached: true,
+            model: existingCache[0].llmModel
+          });
+        }
       }
 
-      // Build the prompt
-      const systemPrompt = settings.systemPrompt || `You are a medical billing specialist assistant helping healthcare organizations resolve claim denials. When given a CARC and RARC code combination, provide clear, actionable steps to resolve the denial.`;
+      // Build the prompt with enhanced clinical context
+      const systemPrompt = settings.systemPrompt || `You are a medical billing specialist assistant helping healthcare organizations resolve claim denials. When given denial codes and clinical context, provide clear, actionable steps to resolve the denial. Focus on billing and coding strategies, documentation requirements, and appeal processes.`;
       
-      const userPrompt = `Please provide step-by-step action recommendations to resolve a claim denial with the following codes:
+      // Build clinical context section (no PHI - only codes and billing info)
+      let clinicalContext = '';
+      if (cptCode || icdCodes?.length || modifiers?.length || placeOfService) {
+        clinicalContext = `\n\nCLINICAL CONTEXT (for billing analysis only):`;
+        if (cptCode) {
+          clinicalContext += `\nCPT Code: ${cptCode}${cptDescription ? ` - ${cptDescription}` : ''}`;
+        }
+        if (icdCodes && icdCodes.length > 0) {
+          clinicalContext += `\nDiagnosis Codes (ICD-10): ${icdCodes.filter(Boolean).join(', ')}`;
+        }
+        if (modifiers && modifiers.length > 0) {
+          clinicalContext += `\nModifiers: ${modifiers.filter(Boolean).join(', ')}`;
+        }
+        if (placeOfService) {
+          clinicalContext += `\nPlace of Service: ${placeOfService}`;
+        }
+      }
 
-CARC Code: ${carcCode}
-${carcDescription ? `CARC Description: ${carcDescription}` : ''}
+      let financialContext = '';
+      if (chargeAmount || denialAmount || payerName) {
+        financialContext = `\n\nFINANCIAL CONTEXT:`;
+        if (payerName) financialContext += `\nPayer: ${payerName}`;
+        if (chargeAmount) financialContext += `\nCharge Amount: $${chargeAmount}`;
+        if (denialAmount) financialContext += `\nDenial Amount: $${denialAmount}`;
+      }
+      
+      const userPrompt = `Please provide step-by-step action recommendations to resolve a claim denial with the following information:
 
-${rarcCode && rarcCode !== 'none' ? `RARC Code: ${rarcCode}
-${rarcDescription ? `RARC Description: ${rarcDescription}` : ''}` : 'No RARC code provided'}
+DENIAL REASON CODES:
+CARC Code: ${carcCode}${carcDescription ? ` - ${carcDescription}` : ''}
+${rarcCode && rarcCode !== 'none' ? `RARC Code: ${rarcCode}${rarcDescription ? ` - ${rarcDescription}` : ''}` : 'No RARC code provided'}
+${clinicalContext}${financialContext}
 
 Please provide:
 1. A brief explanation of what this denial means
-2. 3-5 specific, actionable steps to resolve this denial
-3. Any documentation that may be needed
-4. Typical timeline for resolution
+2. Root cause analysis based on the codes and clinical context
+3. 3-5 specific, actionable steps to resolve this denial
+4. Required documentation for appeal (if applicable)
+5. Coding corrections or modifier recommendations (if applicable)
+6. Typical timeline for resolution
 
-Format your response as clear, numbered steps.`;
+Format your response as clear, organized sections.`;
 
       const startTime = Date.now();
       let llmResponse: string;

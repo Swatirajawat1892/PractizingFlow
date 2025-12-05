@@ -14,8 +14,10 @@ import {
   X,
   Eye,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  Bot
 } from "lucide-react";
+import { AiAssistantDialog } from "@/components/AiAssistantDialog";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -85,6 +87,8 @@ export default function DenialsPage() {
   const [appliedFilters, setAppliedFilters] = useState<DenialFilters>(initialFilters);
   const [page, setPage] = useState(1);
   const pageSize = 20;
+  const [aiDialogOpen, setAiDialogOpen] = useState(false);
+  const [selectedDenial, setSelectedDenial] = useState<ChargeReportData | null>(null);
 
   const buildQueryString = (f: DenialFilters, p: number) => {
     const params = new URLSearchParams();
@@ -496,12 +500,27 @@ export default function DenialsPage() {
                         </Badge>
                       </TableCell>
                       <TableCell>
-                        <Link href={`/charges/${denial.id}`}>
-                          <Button variant="ghost" size="sm" data-testid={`button-view-${denial.id}`}>
-                            <Eye className="h-4 w-4 mr-1" />
-                            View
+                        <div className="flex items-center gap-1">
+                          <Link href={`/charges/${denial.id}`}>
+                            <Button variant="ghost" size="sm" data-testid={`button-view-${denial.id}`}>
+                              <Eye className="h-4 w-4 mr-1" />
+                              View
+                            </Button>
+                          </Link>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              setSelectedDenial(denial);
+                              setAiDialogOpen(true);
+                            }}
+                            disabled={!denial.reasonCode1}
+                            title={denial.reasonCode1 ? "Get AI recommendations" : "No CARC code available"}
+                            data-testid={`button-ai-${denial.id}`}
+                          >
+                            <Bot className="h-4 w-4" />
                           </Button>
-                        </Link>
+                        </div>
                       </TableCell>
                     </TableRow>
                   ))}
@@ -545,6 +564,15 @@ export default function DenialsPage() {
           )}
         </CardContent>
       </Card>
+
+      {/* AI Assistant Dialog */}
+      <AiAssistantDialog
+        open={aiDialogOpen}
+        onOpenChange={setAiDialogOpen}
+        charge={selectedDenial}
+        carcDescription={carcs?.find(c => c.carcCode === selectedDenial?.reasonCode1)?.description}
+        rarcDescription={rarcs?.find(r => r.rarcCode === selectedDenial?.remarkCode1)?.description}
+      />
     </div>
   );
 }
