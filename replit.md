@@ -52,11 +52,13 @@ Preferred communication style: Simple, everyday language.
 - JSON body parsing with raw body preservation for webhooks
 
 **Authentication & Authorization**
-- OpenID Connect (OIDC) integration with Replit Auth
-- Passport.js for authentication strategy handling
-- Session-based authentication (not JWT tokens)
+- Local email/password authentication using Passport.js with passport-local strategy
+- Session-based authentication stored in PostgreSQL
+- Secure password hashing with bcrypt (cost factor: 10)
 - Role-based access control (Admin, Analyst, Viewer roles)
-- Session refresh token handling for long-lived sessions
+- Account lockout after 5 failed login attempts
+- Password reset via email with secure hashed tokens (SHA-256)
+- Reset tokens expire after 1 hour for security
 
 **Session Management**
 - PostgreSQL-backed session storage using connect-pg-simple
@@ -79,7 +81,7 @@ Preferred communication style: Simple, everyday language.
 
 **Schema Design**
 - `sessions` table: Stores Express session data (required for authentication)
-- `users` table: Stores user profiles with Replit OIDC integration (id, email, name, role, timestamps)
+- `users` table: Stores user profiles with local authentication (id, email, passwordHash, name, role, timestamps, passwordResetToken, passwordResetExpires)
 - `charges_report_data` table: Comprehensive medical billing data with 150+ columns including:
   - Charge and claim information (amounts, dates, CPT codes)
   - Patient demographics (name, DOB, billing ID)
@@ -109,11 +111,11 @@ Preferred communication style: Simple, everyday language.
 
 ### External Dependencies
 
-**Authentication Service**
-- Replit OpenID Connect (OIDC) provider
-- Discovery endpoint: `https://replit.com/oidc` (configurable via ISSUER_URL)
-- Required environment variable: REPL_ID for client identification
-- Token refresh mechanism with memoized configuration (1-hour cache)
+**Email Service (Optional)**
+- Resend API for transactional emails (password reset)
+- Falls back to console logging if RESEND_API_KEY not configured
+- Environment variable: RESEND_API_KEY for email delivery
+- Environment variable: FROM_EMAIL for sender address (optional)
 
 **Database Service**
 - PostgreSQL database provisioned through Replit
@@ -128,9 +130,9 @@ Preferred communication style: Simple, everyday language.
 **Environment Variables Required**
 - `DATABASE_URL`: PostgreSQL connection string
 - `SESSION_SECRET`: Secret key for session encryption
-- `ISSUER_URL`: OIDC provider URL (defaults to Replit)
-- `REPL_ID`: Replit application identifier
 - `NODE_ENV`: Environment flag (development/production)
+- `RESEND_API_KEY`: (Optional) Resend API key for sending password reset emails
+- `FROM_EMAIL`: (Optional) Sender email address for password reset emails
 
 **Third-Party Libraries**
 - date-fns: Date manipulation and formatting

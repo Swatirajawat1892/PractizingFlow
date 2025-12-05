@@ -1,4 +1,4 @@
-import { Switch, Route } from "wouter";
+import { Switch, Route, useLocation } from "wouter";
 import { queryClient } from "./lib/queryClient";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
@@ -19,8 +19,23 @@ import ResetPassword from "@/pages/reset-password";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { useAuth } from "@/hooks/useAuth";
 
+const PUBLIC_ROUTES = ["/login", "/forgot-password", "/reset-password"];
+
 function Router() {
   const { isAuthenticated, isLoading } = useAuth();
+  const [location] = useLocation();
+
+  const isPublicRoute = PUBLIC_ROUTES.some(route => location.startsWith(route));
+
+  if (isPublicRoute) {
+    return (
+      <Switch>
+        <Route path="/login" component={Login} />
+        <Route path="/forgot-password" component={ForgotPassword} />
+        <Route path="/reset-password" component={ResetPassword} />
+      </Switch>
+    );
+  }
 
   if (isLoading) {
     return (
@@ -33,30 +48,25 @@ function Router() {
     );
   }
 
+  if (!isAuthenticated) {
+    return <Login />;
+  }
+
   return (
-    <Switch>
-      <Route path="/login" component={Login} />
-      <Route path="/forgot-password" component={ForgotPassword} />
-      <Route path="/reset-password" component={ResetPassword} />
-      {!isAuthenticated ? (
-        <Route component={Login} />
-      ) : (
-        <AppLayout>
-          <Switch>
-            <Route path="/" component={Dashboard} />
-            <Route path="/charges" component={ChargesPage} />
-            <Route path="/charges/:id" component={ChargeDetailsPage} />
-            <Route path="/denials" component={DenialsPage} />
-            <Route path="/ai-assistant" component={AIDenialAssistant} />
-            <Route path="/carc-rarc" component={CarcRarcPage} />
-            <Route path="/denial-rules" component={DenialRulesPage} />
-            <Route path="/users" component={UsersPage} />
-            <Route path="/settings" component={SettingsPage} />
-            <Route component={NotFound} />
-          </Switch>
-        </AppLayout>
-      )}
-    </Switch>
+    <AppLayout>
+      <Switch>
+        <Route path="/" component={Dashboard} />
+        <Route path="/charges" component={ChargesPage} />
+        <Route path="/charges/:id" component={ChargeDetailsPage} />
+        <Route path="/denials" component={DenialsPage} />
+        <Route path="/ai-assistant" component={AIDenialAssistant} />
+        <Route path="/carc-rarc" component={CarcRarcPage} />
+        <Route path="/denial-rules" component={DenialRulesPage} />
+        <Route path="/users" component={UsersPage} />
+        <Route path="/settings" component={SettingsPage} />
+        <Route component={NotFound} />
+      </Switch>
+    </AppLayout>
   );
 }
 
