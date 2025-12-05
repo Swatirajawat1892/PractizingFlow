@@ -993,11 +993,17 @@ POST /api/llm/generate-actions
 
 ## AI Denial Assistant
 
+The AI Denial Assistant provides intelligent, data-driven insights about your denial data. It has access to comprehensive analytics and can answer specific questions about providers, CPT codes, payers, facilities, trends, and CARC/RARC codes.
+
+**Privacy Note**: All analytics exclude Protected Health Information (PHI) - no patient names, dates of birth, addresses, or phone numbers are ever included.
+
 ### Get Denial Insights
 
 ```http
 GET /api/ai/denial-insights
 ```
+
+Returns summary statistics for the AI Assistant dashboard.
 
 **Response**:
 ```json
@@ -1018,10 +1024,21 @@ GET /api/ai/denial-insights
 POST /api/ai/denial-chat
 ```
 
+Send a question to the AI Assistant. The assistant has access to comprehensive denial analytics and can answer data-specific questions.
+
+**Supported Question Types**:
+- **Provider Analysis**: "Which provider has the most denials?"
+- **CPT Code Analysis**: "What is the highest denied CPT code?"
+- **Payer Analysis**: "Which payer has the highest denial rate?"
+- **Facility Analysis**: "Show denials by facility"
+- **Trend Analysis**: "Show me denial trends by month"
+- **Aging Analysis**: "What is the aging distribution of denials?"
+- **CARC/RARC Explanations**: "Explain CARC code 50 and recommend actions"
+
 **Request Body**:
 ```json
 {
-  "question": "What are my top denial reasons this month?",
+  "question": "Which provider has the most denials?",
   "messages": [
     { "role": "user", "content": "Previous question" },
     { "role": "assistant", "content": "Previous response" }
@@ -1032,7 +1049,7 @@ POST /api/ai/denial-chat
 **Response**:
 ```json
 {
-  "answer": "Based on your denial data...",
+  "answer": "Based on your denial data, Dr. Smith has the highest denial count with 45 denials totaling $12,500. The top 5 providers by denial count are:\n\n1. Dr. Smith - 45 denials ($12,500)\n2. Dr. Johnson - 38 denials ($9,200)...",
   "model": "gpt-4o-mini",
   "provider": "openai",
   "responseTimeMs": 1500,
@@ -1043,6 +1060,21 @@ POST /api/ai/denial-chat
   }
 }
 ```
+
+### Analytics Data Available to AI
+
+The AI Assistant has access to the following aggregated analytics (no PHI):
+
+| Analytics Type | Data Points |
+|---------------|-------------|
+| **By Provider** | Provider name, denial count, total amount |
+| **By CPT Code** | CPT code, description, denial count, total amount |
+| **By Payer** | Insurance company, denial count, rate, total amount |
+| **By Facility** | Facility name, denial count, total amount |
+| **By Aging** | Aging bucket (0-30, 31-60, etc.), count, amount |
+| **By Month** | Month/year, denial count, total amount |
+| **By CARC Code** | CARC code, description, count, amount |
+| **By RARC Code** | RARC code, description, count, amount |
 
 ---
 
@@ -1276,3 +1308,4 @@ Currently, there are no rate limits imposed. For production deployments, conside
 | 1.0.0 | 2024-12 | Initial API release |
 | 1.1.0 | 2024-12 | Added user management endpoints |
 | 1.2.0 | 2024-12 | Added LLM and AI Assistant endpoints |
+| 1.3.0 | 2024-12 | Enhanced AI Assistant with comprehensive data analytics (providers, CPT codes, payers, facilities, trends, aging, CARC/RARC breakdowns) |
