@@ -502,6 +502,92 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // =============================================
+  // Denial Rules Routes
+  // =============================================
+  app.get('/api/denial-rules', isAuthenticated, async (req, res) => {
+    try {
+      const rules = await storage.getAllDenialRules();
+      res.json(rules);
+    } catch (error) {
+      console.error("Error fetching denial rules:", error);
+      res.status(500).json({ message: "Failed to fetch denial rules" });
+    }
+  });
+
+  app.get('/api/denial-rules/:id', isAuthenticated, async (req, res) => {
+    try {
+      const id = parseInt(req.params.id);
+      if (isNaN(id)) {
+        return res.status(400).json({ message: "Invalid rule ID" });
+      }
+      const rule = await storage.getDenialRuleById(id);
+      if (!rule) {
+        return res.status(404).json({ message: "Denial rule not found" });
+      }
+      res.json(rule);
+    } catch (error) {
+      console.error("Error fetching denial rule:", error);
+      res.status(500).json({ message: "Failed to fetch denial rule" });
+    }
+  });
+
+  app.post('/api/denial-rules', isAuthenticated, async (req, res) => {
+    try {
+      const rule = await storage.createDenialRule(req.body);
+      res.status(201).json(rule);
+    } catch (error) {
+      console.error("Error creating denial rule:", error);
+      res.status(500).json({ message: "Failed to create denial rule" });
+    }
+  });
+
+  app.patch('/api/denial-rules/:id', isAuthenticated, async (req, res) => {
+    try {
+      const id = parseInt(req.params.id);
+      if (isNaN(id)) {
+        return res.status(400).json({ message: "Invalid rule ID" });
+      }
+      const rule = await storage.updateDenialRule(id, req.body);
+      if (!rule) {
+        return res.status(404).json({ message: "Denial rule not found" });
+      }
+      res.json(rule);
+    } catch (error) {
+      console.error("Error updating denial rule:", error);
+      res.status(500).json({ message: "Failed to update denial rule" });
+    }
+  });
+
+  app.delete('/api/denial-rules/:id', isAuthenticated, async (req, res) => {
+    try {
+      const id = parseInt(req.params.id);
+      if (isNaN(id)) {
+        return res.status(400).json({ message: "Invalid rule ID" });
+      }
+      const deleted = await storage.deleteDenialRule(id);
+      if (!deleted) {
+        return res.status(404).json({ message: "Denial rule not found" });
+      }
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Error deleting denial rule:", error);
+      res.status(500).json({ message: "Failed to delete denial rule" });
+    }
+  });
+
+  app.get('/api/denial-rules/check/:carcCode', isAuthenticated, async (req, res) => {
+    try {
+      const { carcCode } = req.params;
+      const rarcCode = req.query.rarcCode as string | undefined;
+      const isDenial = await storage.checkIsDenial(carcCode, rarcCode);
+      res.json({ isDenial, carcCode, rarcCode });
+    } catch (error) {
+      console.error("Error checking denial status:", error);
+      res.status(500).json({ message: "Failed to check denial status" });
+    }
+  });
+
+  // =============================================
   // Denial LLM History Routes
   // =============================================
   app.get('/api/denial-history/:chargeId', isAuthenticated, async (req, res) => {
