@@ -44,11 +44,12 @@ import bcrypt from "bcryptjs";
 import crypto from "crypto";
 
 export interface IStorage {
-  // User operations - MANDATORY for Replit Auth
+  // User operations - Local Authentication
   getUser(id: string): Promise<User | undefined>;
   getUserByEmail(email: string): Promise<User | undefined>;
   upsertUser(user: UpsertUser): Promise<User>;
   createUser(user: UpsertUser): Promise<User>;
+  createUserWithPassword(email: string, password: string, firstName: string, lastName: string): Promise<User>;
   updateUser(id: string, data: Partial<UpsertUser>): Promise<User | undefined>;
   deleteUser(id: string): Promise<boolean>;
   getAllUsers(): Promise<User[]>;
@@ -61,6 +62,14 @@ export interface IStorage {
   activateUser(id: string): Promise<User | undefined>;
   updateLastLogin(id: string): Promise<User | undefined>;
   incrementLoginAttempts(id: string): Promise<User | undefined>;
+  
+  // Password operations for local auth
+  verifyPassword(email: string, password: string): Promise<User | null>;
+  setPassword(userId: string, password: string): Promise<boolean>;
+  createPasswordResetToken(email: string): Promise<{ token: string; expires: Date } | null>;
+  validatePasswordResetToken(email: string, token: string): Promise<boolean>;
+  resetPasswordWithToken(email: string, token: string, newPassword: string): Promise<boolean>;
+  clearPasswordResetToken(userId: string): Promise<boolean>;
   
   // Charges/Denials operations
   getAllCharges(): Promise<ChargeReportData[]>;
@@ -401,6 +410,119 @@ export class DatabaseStorage implements IStorage {
       .where(eq(users.id, id))
       .returning();
     return user;
+  }
+
+  async createUserWithPassword(email: string, password: string, firstName: string, lastName: string): Promise<User> {
+    const passwordHash = await bcrypt.hash(password, 10);
+    const [user] = await db
+      .insert(users)
+      .values({
+        email,
+        passwordHash,
+        firstName,
+        lastName,
+        role: "Viewer",
+        isActive: true,
+        isLocked: false,
+      })
+      .returning();
+    return user;
+  }
+
+  async verifyPassword(email: string, password: string): Promise<User | null> {
+    const user = await this.getUserByEmail(email);
+    if (!user || !user.passwordHash) {
+      return null;
+    }
+    const isValid = await bcrypt.compare(password, user.passwordHash);
+    return isValid ? user : null;
+  }
+
+  async setPassword(userId: string, password: string): Promise<boolean> {
+    const passwordHash = await bcrypt.hash(password, 10);
+    const [user] = await db
+      .update(users)
+      .set({
+        passwordHash,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, userId))
+      .returning();
+    return !!user;
+  }
+
+  async createPasswordResetToken(email: string): Promise<{ token: string; expires: Date } | null> {
+    const user = await this.getUserByEmail(email);
+    if (!user) {
+      return null;
+    }
+    
+    const rawToken = crypto.randomBytes(32).toString("hex");
+    const hashedToken = crypto.createHash("sha256").update(rawToken).digest("hex");
+    const expires = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
+    
+    await db
+      .update(users)
+      .set({
+        passwordResetToken: hashedToken,
+        passwordResetExpires: expires,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, user.id));
+    
+    return { token: rawToken, expires };
+  }
+
+  async validatePasswordResetToken(email: string, token: string): Promise<boolean> {
+    const user = await this.getUserByEmail(email);
+    if (!user || !user.passwordResetToken || !user.passwordResetExpires) {
+      return false;
+    }
+    
+    const hashedToken = crypto.createHash("sha256").update(token).digest("hex");
+    const isTokenValid = user.passwordResetToken === hashedToken;
+    const isNotExpired = new Date() < user.passwordResetExpires;
+    
+    return isTokenValid && isNotExpired;
+  }
+
+  async resetPasswordWithToken(email: string, token: string, newPassword: string): Promise<boolean> {
+    const isValid = await this.validatePasswordResetToken(email, token);
+    if (!isValid) {
+      return false;
+    }
+    
+    const user = await this.getUserByEmail(email);
+    if (!user) {
+      return false;
+    }
+    
+    const passwordHash = await bcrypt.hash(newPassword, 10);
+    const [updated] = await db
+      .update(users)
+      .set({
+        passwordHash,
+        passwordResetToken: null,
+        passwordResetExpires: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, user.id))
+      .returning();
+    
+    return !!updated;
+  }
+
+  async clearPasswordResetToken(userId: string): Promise<boolean> {
+    const [user] = await db
+      .update(users)
+      .set({
+        passwordResetToken: null,
+        passwordResetExpires: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, userId))
+      .returning();
+    return !!user;
   }
 
   // Charges operations
