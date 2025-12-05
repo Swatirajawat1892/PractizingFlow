@@ -146,6 +146,21 @@ Preferred communication style: Simple, everyday language.
 - Response caching in `carc_rarc_llm_cache` table to minimize API costs
 - Settings stored in `llm_settings` database table per-user
 
+**AI Denial Assistant (Enhanced)**
+- Interactive chat interface for denial management questions
+- Comprehensive data analytics capabilities:
+  - Provider analysis (top providers with most denials)
+  - CPT code analysis (highest denied procedure codes)
+  - Payer analysis (denial rates by insurance company)
+  - Facility analysis (denials by location)
+  - Aging distribution (denial amounts by aging bucket)
+  - Monthly trends (denial patterns over time)
+  - CARC/RARC breakdowns (reason code analysis)
+- Privacy-first design: All analytics exclude PHI (patient names, DOB, SSN, addresses, phone numbers)
+- Data-driven responses based on real denial data
+- Suggested prompts for common questions
+- Route: `/ai-assistant` (sidebar: "AI Assistant")
+
 **Denial Rules Management**
 - Configure which CARC+RARC combinations should be classified as denials
 - Rules can apply to specific CARC+RARC pairs or to any RARC with a given CARC

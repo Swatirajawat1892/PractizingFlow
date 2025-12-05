@@ -503,6 +503,57 @@ npm run db:studio
 
 ---
 
+## Analytics Queries
+
+The AI Denial Assistant uses aggregated analytics queries that exclude PHI. These queries are implemented in `server/storage.ts`.
+
+### Recommended Indexes for Analytics
+
+```sql
+-- Performance indexes for analytics queries
+CREATE INDEX IF NOT EXISTS idx_charges_provider 
+  ON charges_report_data(performing_provider_name);
+  
+CREATE INDEX IF NOT EXISTS idx_charges_cpt 
+  ON charges_report_data(cpt_code);
+  
+CREATE INDEX IF NOT EXISTS idx_charges_payer 
+  ON charges_report_data(insurance_company_name);
+  
+CREATE INDEX IF NOT EXISTS idx_charges_facility 
+  ON charges_report_data(facility_name);
+  
+CREATE INDEX IF NOT EXISTS idx_charges_denial_amount 
+  ON charges_report_data(denial_amount);
+  
+CREATE INDEX IF NOT EXISTS idx_charges_dos_date 
+  ON charges_report_data(dos_date);
+```
+
+### Analytics Methods
+
+| Method | Purpose | Grouped By |
+|--------|---------|------------|
+| `getDenialsByProvider()` | Top providers with denials | `performing_provider_name` |
+| `getDenialsByCptCode()` | Top denied CPT codes | `cpt_code` |
+| `getDenialsByPayer()` | Denials by insurance company | `insurance_company_name` |
+| `getDenialsByFacility()` | Denials by facility | `facility_name` |
+| `getDenialsByAgingBucket()` | Aging distribution | `aging` bucket |
+| `getDenialTrends()` | Monthly trends | Month/Year from `dos_date` |
+| `getDenialsByCarcCode()` | CARC code breakdown | `reason_code1` |
+| `getDenialsByRarcCode()` | RARC code breakdown | `remark_code1` |
+
+### PHI Exclusion
+
+All analytics queries exclude the following PHI fields:
+- `patient_name`, `first_name`, `last_name`
+- `dob` (date of birth)
+- `patient_ssn`
+- `patient_phone`
+- `patient_account_number`
+
+---
+
 ### 13. API Keys Table (`api_keys`)
 
 **Purpose**: Stores secure API keys for external application integrations with rotation and usage tracking.
