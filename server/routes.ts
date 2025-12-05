@@ -282,6 +282,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // =============================================
   // CARC-RARC Link Routes
   // =============================================
+  
+  // Get all links with their actions and descriptions (more specific route first)
+  app.get('/api/carc-rarc-links/with-actions', isAuthenticated, async (req, res) => {
+    try {
+      const links = await storage.getCarcRarcLinksWithActions();
+      res.json(links);
+    } catch (error) {
+      console.error("Error fetching CARC-RARC links with actions:", error);
+      res.status(500).json({ message: "Failed to fetch CARC-RARC links with actions" });
+    }
+  });
+
   app.get('/api/carc-rarc-links', isAuthenticated, async (req, res) => {
     try {
       const links = await storage.getAllCarcRarcLinks();
@@ -338,17 +350,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error("Error updating CARC-RARC link:", error);
       res.status(500).json({ message: "Failed to update CARC-RARC link" });
-    }
-  });
-
-  // Get all links with their actions and descriptions
-  app.get('/api/carc-rarc-links/with-actions', isAuthenticated, async (req, res) => {
-    try {
-      const links = await storage.getCarcRarcLinksWithActions();
-      res.json(links);
-    } catch (error) {
-      console.error("Error fetching CARC-RARC links with actions:", error);
-      res.status(500).json({ message: "Failed to fetch CARC-RARC links with actions" });
     }
   });
 

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { 
   Plus, 
@@ -8,7 +8,14 @@ import {
   X,
   Search,
   Link2,
-  Zap
+  Zap,
+  ChevronDown,
+  ChevronUp,
+  Sparkles,
+  Filter,
+  AlertTriangle,
+  Info,
+  Loader2
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -52,7 +59,24 @@ import {
 } from "@/components/ui/alert-dialog";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
-import type { Carc, Rarc, CarcRarcAction } from "@shared/schema";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import type { Carc, Rarc, CarcRarcAction, CarcRarcLink } from "@shared/schema";
+
+type LinkWithActions = CarcRarcLink & { 
+  actions: CarcRarcAction[];
+  carcDescription?: string;
+  rarcDescription?: string;
+};
 
 export default function CarcRarcPage() {
   const { toast } = useToast();
@@ -79,6 +103,13 @@ export default function CarcRarcPage() {
   const [selectedCarcRarc, setSelectedCarcRarc] = useState<{ carcCode: string; rarcCode: string } | null>(null);
   const [actionForm, setActionForm] = useState({ actionOrder: 1, actionText: "" });
 
+  // Combinations Tab state
+  const [comboSearchQuery, setComboSearchQuery] = useState("");
+  const [groupFilter, setGroupFilter] = useState<string>("all");
+  const [denialFilter, setDenialFilter] = useState<string>("all");
+  const [expandedLinks, setExpandedLinks] = useState<Set<string>>(new Set());
+  const [aiLoadingLinks, setAiLoadingLinks] = useState<Set<string>>(new Set());
+
   // Queries
   const { data: carcs = [], isLoading: carcsLoading } = useQuery<Carc[]>({
     queryKey: ["/api/carc"],
@@ -88,8 +119,8 @@ export default function CarcRarcPage() {
     queryKey: ["/api/rarc"],
   });
 
-  const { data: links = [] } = useQuery<{ carcCode: string; rarcCode: string }[]>({
-    queryKey: ["/api/carc-rarc-links"],
+  const { data: links = [], isLoading: linksLoading } = useQuery<LinkWithActions[]>({
+    queryKey: ["/api/carc-rarc-links/with-actions"],
   });
 
   // Mutations
@@ -190,6 +221,7 @@ export default function CarcRarcPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/carc-rarc-links"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/carc-rarc-links/with-actions"] });
       toast({ title: "Success", description: "CARC-RARC link created successfully." });
     },
     onError: (error: Error) => {
@@ -203,12 +235,69 @@ export default function CarcRarcPage() {
       return res.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/carc-rarc-actions"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/carc-rarc-links/with-actions"] });
       toast({ title: "Success", description: "Action created successfully." });
       setActionDialogOpen(false);
       setActionForm({ actionOrder: 1, actionText: "" });
     },
     onError: (error: Error) => {
+      toast({ title: "Error", description: error.message, variant: "destructive" });
+    },
+  });
+
+  const updateLinkMutation = useMutation({
+    mutationFn: async ({ carcCode, rarcCode, data }: { carcCode: string; rarcCode: string; data: Partial<CarcRarcLink> }) => {
+      const res = await apiRequest("PATCH", `/api/carc-rarc-links/${carcCode}/${rarcCode}`, data);
+      return res.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/carc-rarc-links/with-actions"] });
+    },
+    onError: (error: Error) => {
+      toast({ title: "Error", description: error.message, variant: "destructive" });
+    },
+  });
+
+  const deleteActionMutation = useMutation({
+    mutationFn: async (id: number) => {
+      await apiRequest("DELETE", `/api/carc-rarc-actions/${id}`);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/carc-rarc-links/with-actions"] });
+      toast({ title: "Success", description: "Action deleted successfully." });
+    },
+    onError: (error: Error) => {
+      toast({ title: "Error", description: error.message, variant: "destructive" });
+    },
+  });
+
+  const generateAiActionsMutation = useMutation({
+    mutationFn: async ({ carcCode, rarcCode, carcDesc, rarcDesc }: { carcCode: string; rarcCode: string; carcDesc: string; rarcDesc: string }) => {
+      const res = await apiRequest("POST", "/api/llm/generate-actions", {
+        carcCode,
+        rarcCode,
+        carcDescription: carcDesc,
+        rarcDescription: rarcDesc,
+      });
+      return res.json();
+    },
+    onSuccess: (data, variables) => {
+      const linkKey = `${variables.carcCode}-${variables.rarcCode}`;
+      setAiLoadingLinks(prev => {
+        const next = new Set(prev);
+        next.delete(linkKey);
+        return next;
+      });
+      queryClient.invalidateQueries({ queryKey: ["/api/carc-rarc-links/with-actions"] });
+      toast({ title: "Success", description: "AI actions generated and saved." });
+    },
+    onError: (error: Error, variables) => {
+      const linkKey = `${variables.carcCode}-${variables.rarcCode}`;
+      setAiLoadingLinks(prev => {
+        const next = new Set(prev);
+        next.delete(linkKey);
+        return next;
+      });
       toast({ title: "Error", description: error.message, variant: "destructive" });
     },
   });
@@ -283,6 +372,64 @@ export default function CarcRarcPage() {
     r.rarcCode.toLowerCase().includes(searchQuery.toLowerCase()) ||
     r.description.toLowerCase().includes(searchQuery.toLowerCase())
   );
+
+  // Helper functions for Combinations tab
+  const getCarcGroup = (carcCode: string): string => {
+    if (carcCode.startsWith("CO")) return "CO";
+    if (carcCode.startsWith("PR")) return "PR";
+    if (carcCode.startsWith("OA")) return "OA";
+    if (carcCode.startsWith("PI")) return "PI";
+    return "Other";
+  };
+
+  const toggleLinkExpanded = (linkKey: string) => {
+    setExpandedLinks(prev => {
+      const next = new Set(prev);
+      if (next.has(linkKey)) {
+        next.delete(linkKey);
+      } else {
+        next.add(linkKey);
+      }
+      return next;
+    });
+  };
+
+  const handleGenerateAiActions = (link: LinkWithActions) => {
+    const linkKey = `${link.carcCode}-${link.rarcCode}`;
+    setAiLoadingLinks(prev => new Set(prev).add(linkKey));
+    generateAiActionsMutation.mutate({
+      carcCode: link.carcCode,
+      rarcCode: link.rarcCode,
+      carcDesc: link.carcDescription || "",
+      rarcDesc: link.rarcDescription || "",
+    });
+  };
+
+  const handleDenialToggle = (link: LinkWithActions, isDenial: boolean) => {
+    updateLinkMutation.mutate({
+      carcCode: link.carcCode,
+      rarcCode: link.rarcCode,
+      data: { isDenial },
+    });
+  };
+
+  const filteredLinks = useMemo(() => {
+    return links.filter(link => {
+      const matchesSearch = comboSearchQuery === "" ||
+        link.carcCode.toLowerCase().includes(comboSearchQuery.toLowerCase()) ||
+        link.rarcCode.toLowerCase().includes(comboSearchQuery.toLowerCase()) ||
+        (link.carcDescription?.toLowerCase().includes(comboSearchQuery.toLowerCase()) ?? false) ||
+        (link.rarcDescription?.toLowerCase().includes(comboSearchQuery.toLowerCase()) ?? false);
+
+      const matchesGroup = groupFilter === "all" || getCarcGroup(link.carcCode) === groupFilter;
+      
+      const matchesDenial = denialFilter === "all" ||
+        (denialFilter === "denial" && link.isDenial === true) ||
+        (denialFilter === "non-denial" && link.isDenial !== true);
+
+      return matchesSearch && matchesGroup && matchesDenial;
+    });
+  }, [links, comboSearchQuery, groupFilter, denialFilter]);
 
   return (
     <div className="space-y-6">
@@ -471,53 +618,194 @@ export default function CarcRarcPage() {
               <div className="flex items-center justify-between">
                 <div>
                   <CardTitle>CARC + RARC Combinations</CardTitle>
-                  <CardDescription>Valid code combinations with suggested actions</CardDescription>
+                  <CardDescription>Manage denial classification, actions, and AI recommendations for code combinations</CardDescription>
                 </div>
               </div>
             </CardHeader>
             <CardContent>
-              {links.length === 0 ? (
+              <div className="flex flex-wrap gap-4 mb-4">
+                <div className="relative flex-1 min-w-[200px]">
+                  <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                  <Input
+                    placeholder="Search combinations..."
+                    className="pl-9"
+                    value={comboSearchQuery}
+                    onChange={(e) => setComboSearchQuery(e.target.value)}
+                    data-testid="input-search-combinations"
+                  />
+                </div>
+                <Select value={groupFilter} onValueChange={setGroupFilter}>
+                  <SelectTrigger className="w-[140px]" data-testid="select-group-filter">
+                    <Filter className="h-4 w-4 mr-2" />
+                    <SelectValue placeholder="Group" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Groups</SelectItem>
+                    <SelectItem value="CO">CO - Contractual</SelectItem>
+                    <SelectItem value="PR">PR - Patient Resp</SelectItem>
+                    <SelectItem value="OA">OA - Other Adj</SelectItem>
+                    <SelectItem value="PI">PI - Payer Init</SelectItem>
+                    <SelectItem value="Other">Other</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Select value={denialFilter} onValueChange={setDenialFilter}>
+                  <SelectTrigger className="w-[150px]" data-testid="select-denial-filter">
+                    <SelectValue placeholder="Denial Status" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Status</SelectItem>
+                    <SelectItem value="denial">Denials Only</SelectItem>
+                    <SelectItem value="non-denial">Non-Denials</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {linksLoading ? (
+                <div className="flex justify-center py-8">
+                  <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+                </div>
+              ) : filteredLinks.length === 0 ? (
                 <div className="text-center py-8 text-muted-foreground">
                   <Link2 className="h-12 w-12 mx-auto mb-4 opacity-50" />
                   <p>No CARC-RARC combinations found.</p>
-                  <p className="text-sm mt-2">Combinations are created automatically when you add actions.</p>
+                  <p className="text-sm mt-2">Combinations are created automatically when denial data is imported.</p>
                 </div>
               ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>CARC Code</TableHead>
-                      <TableHead>RARC Code</TableHead>
-                      <TableHead>Actions</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {links.map((link) => (
-                      <TableRow key={`${link.carcCode}-${link.rarcCode}`} data-testid={`row-link-${link.carcCode}-${link.rarcCode}`}>
-                        <TableCell>
-                          <Badge variant="outline">{link.carcCode}</Badge>
-                        </TableCell>
-                        <TableCell>
-                          <Badge variant="outline">{link.rarcCode}</Badge>
-                        </TableCell>
-                        <TableCell>
-                          <Button 
-                            variant="outline" 
-                            size="sm"
-                            onClick={() => {
-                              setSelectedCarcRarc({ carcCode: link.carcCode, rarcCode: link.rarcCode });
-                              setActionDialogOpen(true);
-                            }}
-                            data-testid={`button-add-action-${link.carcCode}-${link.rarcCode}`}
-                          >
-                            <Zap className="h-4 w-4 mr-1" />
-                            Add Action
-                          </Button>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+                <div className="space-y-2">
+                  <div className="text-sm text-muted-foreground mb-2">
+                    Showing {filteredLinks.length} of {links.length} combinations
+                  </div>
+                  {filteredLinks.map((link) => {
+                    const linkKey = `${link.carcCode}-${link.rarcCode}`;
+                    const isExpanded = expandedLinks.has(linkKey);
+                    const isAiLoading = aiLoadingLinks.has(linkKey);
+                    
+                    return (
+                      <Collapsible key={linkKey} open={isExpanded} onOpenChange={() => toggleLinkExpanded(linkKey)}>
+                        <div className="border rounded-lg p-3 hover:bg-muted/50 transition-colors" data-testid={`card-link-${linkKey}`}>
+                          <div className="flex items-center justify-between gap-4">
+                            <div className="flex items-center gap-3 flex-1 min-w-0">
+                              <CollapsibleTrigger asChild>
+                                <Button variant="ghost" size="sm" className="p-1 h-auto" data-testid={`button-expand-${linkKey}`}>
+                                  {isExpanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                                </Button>
+                              </CollapsibleTrigger>
+                              <div className="flex gap-2">
+                                <Badge variant={getCarcGroup(link.carcCode) === "CO" ? "default" : getCarcGroup(link.carcCode) === "PR" ? "secondary" : "outline"}>
+                                  {link.carcCode}
+                                </Badge>
+                                <Badge variant="outline">{link.rarcCode}</Badge>
+                              </div>
+                              <div className="text-sm text-muted-foreground truncate flex-1">
+                                {link.carcDescription && link.rarcDescription 
+                                  ? `${link.carcDescription.slice(0, 40)}... / ${link.rarcDescription.slice(0, 40)}...`
+                                  : link.carcDescription || link.rarcDescription || "No description"
+                                }
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-3">
+                              <div className="flex items-center gap-2">
+                                <TooltipProvider>
+                                  <Tooltip>
+                                    <TooltipTrigger asChild>
+                                      <div className="flex items-center gap-2">
+                                        {link.isDenial ? (
+                                          <AlertTriangle className="h-4 w-4 text-destructive" />
+                                        ) : (
+                                          <Info className="h-4 w-4 text-muted-foreground" />
+                                        )}
+                                        <Switch
+                                          checked={link.isDenial === true}
+                                          onCheckedChange={(checked) => handleDenialToggle(link, checked)}
+                                          data-testid={`switch-denial-${linkKey}`}
+                                        />
+                                      </div>
+                                    </TooltipTrigger>
+                                    <TooltipContent>
+                                      <p>{link.isDenial ? "Classified as Denial" : "Not classified as Denial"}</p>
+                                    </TooltipContent>
+                                  </Tooltip>
+                                </TooltipProvider>
+                              </div>
+                              <Badge variant="secondary" className="whitespace-nowrap">
+                                {link.actions.length} action{link.actions.length !== 1 ? "s" : ""}
+                              </Badge>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => handleGenerateAiActions(link)}
+                                disabled={isAiLoading}
+                                data-testid={`button-ai-${linkKey}`}
+                              >
+                                {isAiLoading ? (
+                                  <Loader2 className="h-4 w-4 mr-1 animate-spin" />
+                                ) : (
+                                  <Sparkles className="h-4 w-4 mr-1" />
+                                )}
+                                AI
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                  setSelectedCarcRarc({ carcCode: link.carcCode, rarcCode: link.rarcCode });
+                                  setActionDialogOpen(true);
+                                }}
+                                data-testid={`button-add-action-${linkKey}`}
+                              >
+                                <Plus className="h-4 w-4 mr-1" />
+                                Add
+                              </Button>
+                            </div>
+                          </div>
+                          <CollapsibleContent className="mt-3 pt-3 border-t">
+                            <div className="space-y-3">
+                              {link.carcDescription && (
+                                <div className="text-sm">
+                                  <span className="font-medium">CARC:</span> {link.carcDescription}
+                                </div>
+                              )}
+                              {link.rarcDescription && (
+                                <div className="text-sm">
+                                  <span className="font-medium">RARC:</span> {link.rarcDescription}
+                                </div>
+                              )}
+                              {link.actions.length > 0 ? (
+                                <div className="space-y-2">
+                                  <div className="font-medium text-sm">Actions:</div>
+                                  {link.actions.map((action, idx) => (
+                                    <div key={action.id} className="flex items-start gap-2 p-2 bg-muted rounded text-sm" data-testid={`action-${action.id}`}>
+                                      <Badge variant="outline" className="shrink-0">{action.actionOrder}</Badge>
+                                      <span className="flex-1">{action.actionText}</span>
+                                      <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        className="h-6 w-6 p-0 text-destructive hover:text-destructive"
+                                        onClick={() => deleteActionMutation.mutate(action.id)}
+                                        data-testid={`button-delete-action-${action.id}`}
+                                      >
+                                        <Trash2 className="h-3 w-3" />
+                                      </Button>
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                <div className="text-sm text-muted-foreground italic">
+                                  No actions defined. Click "AI" to generate recommendations or "Add" to create manually.
+                                </div>
+                              )}
+                              {link.notes && (
+                                <div className="text-sm p-2 bg-muted/50 rounded">
+                                  <span className="font-medium">Notes:</span> {link.notes}
+                                </div>
+                              )}
+                            </div>
+                          </CollapsibleContent>
+                        </div>
+                      </Collapsible>
+                    );
+                  })}
+                </div>
               )}
             </CardContent>
           </Card>
