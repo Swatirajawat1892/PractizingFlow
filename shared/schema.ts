@@ -15,6 +15,8 @@ import {
   smallint,
   primaryKey,
 } from "drizzle-orm/pg-core";
+import { createInsertSchema } from "drizzle-zod";
+import { z } from "zod";
 
 // Session storage table - MANDATORY for Replit Auth
 export const sessions = pgTable(
@@ -35,12 +37,32 @@ export const users = pgTable("users", {
   lastName: varchar("last_name"),
   profileImageUrl: varchar("profile_image_url"),
   role: varchar("role").default("Viewer"),
+  department: varchar("department"),
+  phone: varchar("phone"),
+  isActive: boolean("is_active").default(true),
+  isLocked: boolean("is_locked").default(false),
+  lockedAt: timestamp("locked_at"),
+  lockedBy: varchar("locked_by"),
+  loginAttempts: integer("login_attempts").default(0),
+  lastLoginAt: timestamp("last_login_at"),
+  notes: text("notes"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });
 
 export type UpsertUser = typeof users.$inferInsert;
 export type User = typeof users.$inferSelect;
+
+export const insertUserSchema = createInsertSchema(users).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+  lockedAt: true,
+  loginAttempts: true,
+  lastLoginAt: true,
+});
+
+export type InsertUser = z.infer<typeof insertUserSchema>;
 
 // Medical Charges/Denials Data Table - Comprehensive schema matching SQL Server table
 export const chargesReportData = pgTable("charges_report_data", {
