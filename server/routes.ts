@@ -922,8 +922,10 @@ Format your response as clear, organized sections.`;
         });
 
         if (!response.ok) {
-          const error = await response.json();
-          throw new Error(`Anthropic API error: ${error.error?.message || 'Unknown error'}`);
+          const errorData = await response.json();
+          console.error('Anthropic API error response:', JSON.stringify(errorData));
+          const errorMessage = errorData.error?.message || errorData.message || JSON.stringify(errorData);
+          throw new Error(`Anthropic API error: ${errorMessage}`);
         }
 
         const data = await response.json();
@@ -1038,8 +1040,10 @@ Format your response as clear, organized sections.`;
           if (response.ok) {
             testResponse = { success: true, message: 'Successfully connected to Anthropic API' };
           } else {
-            const error = await response.json();
-            testResponse = { success: false, message: `Anthropic API error: ${error.error?.message || 'Unknown error'}` };
+            const errorData = await response.json();
+            console.error('Anthropic test API error:', JSON.stringify(errorData));
+            const errorMessage = errorData.error?.message || errorData.message || JSON.stringify(errorData);
+            testResponse = { success: false, message: `Anthropic API error: ${errorMessage}` };
           }
         } else if (provider === 'google') {
           const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`);
