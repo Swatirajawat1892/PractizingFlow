@@ -10,6 +10,7 @@ import {
   carcGroupRule,
   denialLlmHistory,
   llmSettings,
+  denialRule,
   type User,
   type UpsertUser,
   type ChargeReportData,
@@ -30,6 +31,8 @@ import {
   type InsertDenialLlmHistory,
   type LlmSettings,
   type InsertLlmSettings,
+  type DenialRule,
+  type InsertDenialRule,
 } from "@shared/schema";
 import { db } from "./db";
 import { eq, desc, and, or, like, sql, asc, notLike, isNull } from "drizzle-orm";
@@ -115,6 +118,16 @@ export interface IStorage {
   // LLM Settings operations
   getLlmSettings(): Promise<LlmSettings | undefined>;
   updateLlmSettings(data: Partial<InsertLlmSettings>): Promise<LlmSettings>;
+
+  // Denial Rule operations
+  getAllDenialRules(): Promise<DenialRule[]>;
+  getDenialRuleById(id: number): Promise<DenialRule | undefined>;
+  getDenialRuleByCarc(carcCode: string): Promise<DenialRule[]>;
+  getDenialRuleByCarcRarc(carcCode: string, rarcCode: string): Promise<DenialRule | undefined>;
+  createDenialRule(data: InsertDenialRule): Promise<DenialRule>;
+  updateDenialRule(id: number, data: Partial<InsertDenialRule>): Promise<DenialRule | undefined>;
+  deleteDenialRule(id: number): Promise<boolean>;
+  checkIsDenial(carcCode: string, rarcCode?: string): Promise<boolean>;
 }
 
 // Types for denial filtering
@@ -604,6 +617,80 @@ export class DatabaseStorage implements IStorage {
         .returning();
       return created;
     }
+  }
+
+  // Denial Rule operations
+  async getAllDenialRules(): Promise<DenialRule[]> {
+    return await db.select().from(denialRule).orderBy(asc(denialRule.carcCode), asc(denialRule.rarcCode));
+  }
+
+  async getDenialRuleById(id: number): Promise<DenialRule | undefined> {
+    const [result] = await db.select().from(denialRule).where(eq(denialRule.id, id));
+    return result;
+  }
+
+  async getDenialRuleByCarc(carcCode: string): Promise<DenialRule[]> {
+    return await db.select().from(denialRule).where(eq(denialRule.carcCode, carcCode));
+  }
+
+  async getDenialRuleByCarcRarc(carcCode: string, rarcCode: string): Promise<DenialRule | undefined> {
+    const [result] = await db.select().from(denialRule)
+      .where(and(
+        eq(denialRule.carcCode, carcCode),
+        eq(denialRule.rarcCode, rarcCode)
+      ));
+    return result;
+  }
+
+  async createDenialRule(data: InsertDenialRule): Promise<DenialRule> {
+    const [result] = await db.insert(denialRule).values(data).returning();
+    return result;
+  }
+
+  async updateDenialRule(id: number, data: Partial<InsertDenialRule>): Promise<DenialRule | undefined> {
+    const [result] = await db.update(denialRule)
+      .set({ ...data, updatedAt: new Date() })
+      .where(eq(denialRule.id, id))
+      .returning();
+    return result;
+  }
+
+  async deleteDenialRule(id: number): Promise<boolean> {
+    const result = await db.delete(denialRule).where(eq(denialRule.id, id));
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async checkIsDenial(carcCode: string, rarcCode?: string): Promise<boolean> {
+    // Check for specific CARC+RARC combination first
+    if (rarcCode) {
+      const specificRule = await db.select().from(denialRule)
+        .where(and(
+          eq(denialRule.carcCode, carcCode),
+          eq(denialRule.rarcCode, rarcCode),
+          eq(denialRule.isActive, true)
+        ))
+        .limit(1);
+      
+      if (specificRule.length > 0) {
+        return specificRule[0].isDenial;
+      }
+    }
+
+    // Fall back to CARC-only rule (rarcCode is null)
+    const carcOnlyRule = await db.select().from(denialRule)
+      .where(and(
+        eq(denialRule.carcCode, carcCode),
+        isNull(denialRule.rarcCode),
+        eq(denialRule.isActive, true)
+      ))
+      .limit(1);
+    
+    if (carcOnlyRule.length > 0) {
+      return carcOnlyRule[0].isDenial;
+    }
+
+    // Default: assume it's a denial if no rule exists
+    return true;
   }
 }
 

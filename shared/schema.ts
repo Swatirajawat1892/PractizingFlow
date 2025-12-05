@@ -331,3 +331,26 @@ export const llmSettings = pgTable("llm_settings", {
 
 export type LlmSettings = typeof llmSettings.$inferSelect;
 export type InsertLlmSettings = typeof llmSettings.$inferInsert;
+
+// 9. Denial Rules - Define which CARC+RARC combinations are denials
+export const denialRule = pgTable("denial_rule", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  carcCode: varchar("carc_code", { length: 10 }).notNull(),
+  rarcCode: varchar("rarc_code", { length: 20 }),
+  groupCode: varchar("group_code", { length: 2 }),
+  isDenial: boolean("is_denial").notNull().default(true),
+  category: varchar("category", { length: 100 }),
+  priority: smallint("priority").default(0),
+  notes: text("notes"),
+  isActive: boolean("is_active").notNull().default(true),
+  addedDate: timestamp("added_date").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+  updatedBy: varchar("updated_by", { length: 100 }),
+}, (table) => [
+  index("idx_denial_rule_carc").on(table.carcCode),
+  index("idx_denial_rule_rarc").on(table.rarcCode),
+  index("idx_denial_rule_group").on(table.groupCode),
+]);
+
+export type DenialRule = typeof denialRule.$inferSelect;
+export type InsertDenialRule = typeof denialRule.$inferInsert;
