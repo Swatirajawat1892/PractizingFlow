@@ -681,6 +681,79 @@ await storage.createLlmCache({
 });
 ```
 
+### AI Denial Assistant Analytics
+
+The AI Denial Assistant has access to comprehensive denial analytics through the storage layer. These methods aggregate data without exposing PHI:
+
+```typescript
+// Available analytics methods in storage.ts
+interface IStorage {
+  // Analytics for AI Assistant (all exclude PHI)
+  getDenialsByProvider(limit?: number): Promise<ProviderDenialStats[]>;
+  getDenialsByCptCode(limit?: number): Promise<CptDenialStats[]>;
+  getDenialsByPayer(limit?: number): Promise<PayerDenialStats[]>;
+  getDenialsByFacility(limit?: number): Promise<FacilityDenialStats[]>;
+  getDenialsByAgingBucket(): Promise<AgingDenialStats[]>;
+  getDenialTrends(months?: number): Promise<MonthlyTrendStats[]>;
+  getDenialsByCarcCode(limit?: number): Promise<CarcDenialStats[]>;
+  getDenialsByRarcCode(limit?: number): Promise<RarcDenialStats[]>;
+  getComprehensiveAnalytics(): Promise<ComprehensiveAnalytics>;
+}
+```
+
+**Example: Adding a new analytics method**
+
+```typescript
+// In server/storage.ts
+async getDenialsByProvider(limit: number = 10): Promise<ProviderDenialStats[]> {
+  const results = await db
+    .select({
+      providerName: chargesReportData.performingProviderName,
+      denialCount: sql<number>`count(*)::int`,
+      totalAmount: sql<string>`coalesce(sum(${chargesReportData.denialAmount}), 0)::text`,
+    })
+    .from(chargesReportData)
+    .where(
+      and(
+        isNotNull(chargesReportData.performingProviderName),
+        gt(chargesReportData.denialAmount, "0")
+      )
+    )
+    .groupBy(chargesReportData.performingProviderName)
+    .orderBy(desc(sql`count(*)`))
+    .limit(limit);
+
+  return results;
+}
+```
+
+**Using analytics in the AI Chat endpoint:**
+
+```typescript
+// In server/routes.ts - denial-chat endpoint
+const analytics = await storage.getComprehensiveAnalytics();
+
+// Inject into system prompt
+const systemPrompt = `You have access to denial analytics:
+- Top providers: ${JSON.stringify(analytics.byProvider)}
+- Top CPT codes: ${JSON.stringify(analytics.byCptCode)}
+- Top payers: ${JSON.stringify(analytics.byPayer)}
+...`;
+```
+
+**Analytics Performance Considerations:**
+
+For optimal performance at scale, consider adding database indexes:
+
+```sql
+-- Recommended indexes for analytics queries
+CREATE INDEX idx_charges_provider ON charges_report_data(performing_provider_name);
+CREATE INDEX idx_charges_cpt ON charges_report_data(cpt_code);
+CREATE INDEX idx_charges_payer ON charges_report_data(insurance_company_name);
+CREATE INDEX idx_charges_facility ON charges_report_data(facility_name);
+CREATE INDEX idx_charges_denial ON charges_report_data(denial_amount);
+```
+
 ---
 
 ## Testing
