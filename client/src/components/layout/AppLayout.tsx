@@ -12,7 +12,8 @@ import {
   FileText,
   AlertTriangle,
   Database,
-  Link2
+  Link2,
+  Scale
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -40,6 +41,7 @@ function SidebarContent({ className }: SidebarProps) {
     { href: "/charges", icon: FileText, label: "Charges & Denials" },
     { href: "/denials", icon: AlertTriangle, label: "Denials Workbench" },
     { href: "/carc-rarc", icon: Database, label: "CARC/RARC Master" },
+    { href: "/denial-rules", icon: Scale, label: "Denial Rules" },
     { href: "/users", icon: Users, label: "User Management" },
     { href: "/settings", icon: Settings, label: "Settings" },
   ];
