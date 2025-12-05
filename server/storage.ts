@@ -11,6 +11,7 @@ import {
   denialLlmHistory,
   llmSettings,
   denialRule,
+  apiKeys,
   type User,
   type UpsertUser,
   type ChargeReportData,
@@ -33,9 +34,14 @@ import {
   type InsertLlmSettings,
   type DenialRule,
   type InsertDenialRule,
+  type ApiKey,
+  type InsertApiKey,
+  type ApiKeyScope,
 } from "@shared/schema";
 import { db } from "./db";
-import { eq, desc, and, or, like, sql, asc, notLike, isNull } from "drizzle-orm";
+import { eq, desc, and, or, like, sql, asc, notLike, isNull, gt, lt } from "drizzle-orm";
+import bcrypt from "bcryptjs";
+import crypto from "crypto";
 
 export interface IStorage {
   // User operations - MANDATORY for Replit Auth
@@ -147,6 +153,19 @@ export interface IStorage {
   getTopDenialReasons(limit?: number): Promise<Array<{ carcCode: string; description: string; count: number }>>;
   getRecoveryPotential(): Promise<{ highPriorityAmount: number; appealableAmount: number; totalDenials: number; totalAmount: number }>;
   getDenialSamples(limit?: number): Promise<Array<{ cptCode: string; carcCode: string; rarcCode: string; payer: string; amount: string; aging: string }>>;
+
+  // API Key operations
+  createApiKey(data: { name: string; description?: string; scope: ApiKeyScope; userId: string; createdBy: string; expiresAt?: Date }): Promise<{ key: ApiKey; rawKey: string }>;
+  getApiKeyByPrefix(prefix: string): Promise<ApiKey | undefined>;
+  getApiKeyById(id: string): Promise<ApiKey | undefined>;
+  getAllApiKeys(): Promise<ApiKey[]>;
+  getApiKeysByUser(userId: string): Promise<ApiKey[]>;
+  updateApiKeyUsage(id: string): Promise<ApiKey | undefined>;
+  revokeApiKey(id: string): Promise<ApiKey | undefined>;
+  rotateApiKey(id: string, gracePeriodDays?: number): Promise<{ newKey: ApiKey; rawKey: string; oldKey: ApiKey } | undefined>;
+  deleteApiKey(id: string): Promise<boolean>;
+  validateApiKey(rawKey: string): Promise<{ valid: boolean; key?: ApiKey; error?: string }>;
+  expireOldRotatedKeys(): Promise<number>;
 }
 
 // Types for denial filtering
@@ -982,6 +1001,193 @@ export class DatabaseStorage implements IStorage {
       amount: s.amount || '0',
       aging: s.aging || 'Unknown'
     }));
+  }
+
+  // =============================================
+  // API Key Operations
+  // =============================================
+
+  private generateApiKeyPrefix(): string {
+    return crypto.randomBytes(6).toString('hex');
+  }
+
+  private generateApiKeySecret(): string {
+    return crypto.randomBytes(32).toString('hex');
+  }
+
+  async createApiKey(data: { 
+    name: string; 
+    description?: string; 
+    scope: ApiKeyScope; 
+    userId: string; 
+    createdBy: string; 
+    expiresAt?: Date 
+  }): Promise<{ key: ApiKey; rawKey: string }> {
+    const prefix = this.generateApiKeyPrefix();
+    const secret = this.generateApiKeySecret();
+    const rawKey = `dk_live_${prefix}_${secret}`;
+    
+    const hashedKey = await bcrypt.hash(secret, 12);
+    
+    const [key] = await db.insert(apiKeys).values({
+      name: data.name,
+      description: data.description,
+      prefix,
+      hashedKey,
+      scope: data.scope,
+      userId: data.userId,
+      createdBy: data.createdBy,
+      expiresAt: data.expiresAt,
+      status: 'active',
+    }).returning();
+    
+    return { key, rawKey };
+  }
+
+  async getApiKeyByPrefix(prefix: string): Promise<ApiKey | undefined> {
+    const [key] = await db.select().from(apiKeys).where(eq(apiKeys.prefix, prefix));
+    return key;
+  }
+
+  async getApiKeyById(id: string): Promise<ApiKey | undefined> {
+    const [key] = await db.select().from(apiKeys).where(eq(apiKeys.id, id));
+    return key;
+  }
+
+  async getAllApiKeys(): Promise<ApiKey[]> {
+    return await db.select().from(apiKeys).orderBy(desc(apiKeys.createdAt));
+  }
+
+  async getApiKeysByUser(userId: string): Promise<ApiKey[]> {
+    return await db.select().from(apiKeys)
+      .where(eq(apiKeys.userId, userId))
+      .orderBy(desc(apiKeys.createdAt));
+  }
+
+  async updateApiKeyUsage(id: string): Promise<ApiKey | undefined> {
+    const [key] = await db.update(apiKeys)
+      .set({
+        lastUsedAt: new Date(),
+        usageCount: sql`${apiKeys.usageCount} + 1`,
+        updatedAt: new Date(),
+      })
+      .where(eq(apiKeys.id, id))
+      .returning();
+    return key;
+  }
+
+  async revokeApiKey(id: string): Promise<ApiKey | undefined> {
+    const [key] = await db.update(apiKeys)
+      .set({
+        status: 'revoked',
+        rotationGraceUntil: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(apiKeys.id, id))
+      .returning();
+    return key;
+  }
+
+  async rotateApiKey(id: string, gracePeriodDays: number = 7): Promise<{ newKey: ApiKey; rawKey: string; oldKey: ApiKey } | undefined> {
+    const existingKey = await this.getApiKeyById(id);
+    if (!existingKey || existingKey.status !== 'active') {
+      return undefined;
+    }
+
+    const graceUntil = new Date();
+    graceUntil.setDate(graceUntil.getDate() + gracePeriodDays);
+
+    const [oldKey] = await db.update(apiKeys)
+      .set({
+        rotationGraceUntil: graceUntil,
+        updatedAt: new Date(),
+      })
+      .where(eq(apiKeys.id, id))
+      .returning();
+
+    const { key: newKey, rawKey } = await this.createApiKey({
+      name: existingKey.name,
+      description: existingKey.description || undefined,
+      scope: existingKey.scope as ApiKeyScope,
+      userId: existingKey.userId,
+      createdBy: existingKey.createdBy,
+      expiresAt: existingKey.expiresAt || undefined,
+    });
+
+    await db.update(apiKeys)
+      .set({ rotatedFrom: existingKey.id })
+      .where(eq(apiKeys.id, newKey.id));
+
+    const [updatedNewKey] = await db.select().from(apiKeys).where(eq(apiKeys.id, newKey.id));
+
+    return { newKey: updatedNewKey, rawKey, oldKey };
+  }
+
+  async deleteApiKey(id: string): Promise<boolean> {
+    const result = await db.delete(apiKeys).where(eq(apiKeys.id, id));
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async validateApiKey(rawKey: string): Promise<{ valid: boolean; key?: ApiKey; error?: string }> {
+    if (!rawKey.startsWith('dk_live_')) {
+      return { valid: false, error: 'Invalid key format' };
+    }
+
+    const parts = rawKey.split('_');
+    if (parts.length !== 4) {
+      return { valid: false, error: 'Invalid key format' };
+    }
+
+    const prefix = parts[2];
+    const secret = parts[3];
+
+    const key = await this.getApiKeyByPrefix(prefix);
+    if (!key) {
+      return { valid: false, error: 'Key not found' };
+    }
+
+    if (key.status === 'revoked') {
+      return { valid: false, error: 'Key has been revoked' };
+    }
+
+    if (key.expiresAt && new Date() > key.expiresAt) {
+      await db.update(apiKeys)
+        .set({ status: 'expired', updatedAt: new Date() })
+        .where(eq(apiKeys.id, key.id));
+      return { valid: false, error: 'Key has expired' };
+    }
+
+    if (key.status === 'expired') {
+      return { valid: false, error: 'Key has expired' };
+    }
+
+    if (key.rotationGraceUntil && new Date() > key.rotationGraceUntil) {
+      await db.update(apiKeys)
+        .set({ status: 'expired', updatedAt: new Date() })
+        .where(eq(apiKeys.id, key.id));
+      return { valid: false, error: 'Key rotation grace period has ended' };
+    }
+
+    const isValid = await bcrypt.compare(secret, key.hashedKey);
+    if (!isValid) {
+      return { valid: false, error: 'Invalid key' };
+    }
+
+    await this.updateApiKeyUsage(key.id);
+
+    return { valid: true, key };
+  }
+
+  async expireOldRotatedKeys(): Promise<number> {
+    const now = new Date();
+    const result = await db.update(apiKeys)
+      .set({ status: 'expired', updatedAt: now })
+      .where(and(
+        eq(apiKeys.status, 'active'),
+        lt(apiKeys.rotationGraceUntil, now)
+      ))
+      .returning();
+    return result.length;
   }
 }
 
