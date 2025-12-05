@@ -41,11 +41,16 @@ interface DenialInsights {
 }
 
 const suggestedPrompts = [
-  "What are the most common denial reasons?",
+  "Which provider has the most denials?",
+  "What is the highest denied CPT code?",
+  "Which payer has the highest denial rate?",
+  "Show me denial trends by month",
+  "What are the top denial reasons?",
   "Explain CARC code 50",
   "How do I appeal a medical necessity denial?",
-  "Show me denial trends for the last month",
-  "What's the difference between CARC and RARC codes?",
+  "Which facility has the most denials?",
+  "What is my average denial amount?",
+  "Show me denials by aging bucket",
 ];
 
 export default function AIDenialAssistant() {
@@ -57,7 +62,7 @@ export default function AIDenialAssistant() {
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       role: "assistant",
-      content: "Hello! I'm your AI Denial Management Assistant. I can help you analyze denial patterns, understand CARC/RARC codes, and create action plans. You can ask questions, and I'll provide data-driven insights based on your denial data.\n\nHow can I help you today?",
+      content: "Hello! I'm your AI Denial Management Assistant with access to your real denial data. I can answer specific questions about:\n\n• **Providers** - Which providers have the most denials\n• **CPT Codes** - Which procedures are most denied\n• **Payers** - Denial rates by insurance company\n• **Facilities** - Denials by location\n• **Trends** - Monthly denial patterns\n• **CARC/RARC Codes** - Explain reason codes and recommend appeals\n\nAsk me anything about your denials - I'll give you data-driven insights!\n\nHow can I help you today?",
       timestamp: new Date(),
     },
   ]);
