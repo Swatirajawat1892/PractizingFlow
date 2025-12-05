@@ -89,7 +89,7 @@ function SidebarContent({ className }: SidebarProps) {
 
 export function AppLayout({ children }: { children: React.ReactNode }) {
   const [isMobileOpen, setIsMobileOpen] = useState(false);
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
 
   const getUserInitials = () => {
     if (!user) return "U";
@@ -105,7 +105,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   };
 
   const handleLogout = () => {
-    window.location.href = "/api/logout";
+    logout();
   };
 
   return (
