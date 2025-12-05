@@ -130,6 +130,11 @@ export interface IStorage {
   updateDenialRule(id: number, data: Partial<InsertDenialRule>): Promise<DenialRule | undefined>;
   deleteDenialRule(id: number): Promise<boolean>;
   checkIsDenial(carcCode: string, rarcCode?: string): Promise<boolean>;
+
+  // AI Denial Assistant operations
+  getTopDenialReasons(limit?: number): Promise<Array<{ carcCode: string; description: string; count: number }>>;
+  getRecoveryPotential(): Promise<{ highPriorityAmount: number; appealableAmount: number; totalDenials: number; totalAmount: number }>;
+  getDenialSamples(limit?: number): Promise<Array<{ cptCode: string; carcCode: string; rarcCode: string; payer: string; amount: string; aging: string }>>;
 }
 
 // Types for denial filtering
@@ -718,6 +723,104 @@ export class DatabaseStorage implements IStorage {
 
     // Default: assume it's a denial if no rule exists
     return true;
+  }
+
+  // AI Denial Assistant operations
+  async getTopDenialReasons(limit: number = 5): Promise<Array<{ carcCode: string; description: string; count: number }>> {
+    const results = await db
+      .select({
+        carcCode: chargesReportData.reasonCode1,
+        count: sql<number>`count(*)::int`
+      })
+      .from(chargesReportData)
+      .where(and(
+        eq(chargesReportData.denial, "Yes"),
+        sql`${chargesReportData.reasonCode1} IS NOT NULL`
+      ))
+      .groupBy(chargesReportData.reasonCode1)
+      .orderBy(desc(sql`count(*)`))
+      .limit(limit);
+
+    // Get CARC descriptions
+    const enrichedResults = await Promise.all(
+      results.map(async (r) => {
+        const carcInfo = r.carcCode ? await this.getCarcByCode(r.carcCode.replace(/^[A-Z]+-/, '')) : null;
+        return {
+          carcCode: r.carcCode || 'Unknown',
+          description: carcInfo?.description || 'Unknown reason code',
+          count: r.count
+        };
+      })
+    );
+
+    return enrichedResults;
+  }
+
+  async getRecoveryPotential(): Promise<{ highPriorityAmount: number; appealableAmount: number; totalDenials: number; totalAmount: number }> {
+    const [result] = await db
+      .select({
+        totalDenials: sql<number>`count(*)::int`,
+        totalAmount: sql<number>`COALESCE(sum(CAST(${chargesReportData.denialAmount} AS numeric)), 0)::numeric`
+      })
+      .from(chargesReportData)
+      .where(eq(chargesReportData.denial, "Yes"));
+
+    // High priority = aging >= 61 days or review needed
+    const [highPriority] = await db
+      .select({
+        amount: sql<number>`COALESCE(sum(CAST(${chargesReportData.denialAmount} AS numeric)), 0)::numeric`
+      })
+      .from(chargesReportData)
+      .where(and(
+        eq(chargesReportData.denial, "Yes"),
+        or(
+          sql`${chargesReportData.aging} IN ('61-90', '91-120', '120+')`,
+          eq(chargesReportData.reviewNeeded, true)
+        )
+      ));
+
+    // Appealable = all denials that have reason codes (can potentially be appealed)
+    const [appealable] = await db
+      .select({
+        amount: sql<number>`COALESCE(sum(CAST(${chargesReportData.denialAmount} AS numeric)), 0)::numeric`
+      })
+      .from(chargesReportData)
+      .where(and(
+        eq(chargesReportData.denial, "Yes"),
+        sql`${chargesReportData.reasonCode1} IS NOT NULL`
+      ));
+
+    return {
+      highPriorityAmount: Number(highPriority?.amount || 0),
+      appealableAmount: Number(appealable?.amount || 0),
+      totalDenials: result?.totalDenials || 0,
+      totalAmount: Number(result?.totalAmount || 0)
+    };
+  }
+
+  async getDenialSamples(limit: number = 10): Promise<Array<{ cptCode: string; carcCode: string; rarcCode: string; payer: string; amount: string; aging: string }>> {
+    const samples = await db
+      .select({
+        cptCode: chargesReportData.cptCode,
+        carcCode: chargesReportData.reasonCode1,
+        rarcCode: chargesReportData.remarkCode1,
+        payer: chargesReportData.insuranceCompanyName,
+        amount: chargesReportData.denialAmount,
+        aging: chargesReportData.aging
+      })
+      .from(chargesReportData)
+      .where(eq(chargesReportData.denial, "Yes"))
+      .orderBy(desc(chargesReportData.chargePostDate))
+      .limit(limit);
+
+    return samples.map(s => ({
+      cptCode: s.cptCode || 'Unknown',
+      carcCode: s.carcCode || 'None',
+      rarcCode: s.rarcCode || 'None',
+      payer: s.payer || 'Unknown',
+      amount: s.amount || '0',
+      aging: s.aging || 'Unknown'
+    }));
   }
 }
 
