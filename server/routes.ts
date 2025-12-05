@@ -3,6 +3,8 @@ import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { setupAuth, isAuthenticated } from "./replitAuth";
+import { sessionOrApiKeyAuth, apiKeyAuth, type ApiKeyAuthRequest } from "./apiKeyAuth";
+import { apiKeyScopes, type ApiKeyScope } from "@shared/schema";
 
 export async function registerRoutes(app: Express): Promise<Server> {
   // Auth middleware
@@ -1500,6 +1502,206 @@ ${contextSummary}`;
     } catch (error: any) {
       console.error("Error in AI denial chat:", error);
       res.status(500).json({ message: error.message || "Failed to process chat request" });
+    }
+  });
+
+  // =============================================
+  // API Key Management Routes (Admin Only)
+  // =============================================
+
+  app.get('/api/api-keys', isAuthenticated, async (req: any, res) => {
+    try {
+      const currentUserId = req.user.claims.sub;
+      const currentUser = await storage.getUser(currentUserId);
+      
+      if (currentUser?.role !== 'Admin') {
+        return res.status(403).json({ message: "Only admins can manage API keys" });
+      }
+
+      const keys = await storage.getAllApiKeys();
+      const safeKeys = keys.map(k => ({
+        ...k,
+        hashedKey: undefined,
+      }));
+      res.json(safeKeys);
+    } catch (error) {
+      console.error("Error fetching API keys:", error);
+      res.status(500).json({ message: "Failed to fetch API keys" });
+    }
+  });
+
+  app.get('/api/api-keys/:id', isAuthenticated, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const currentUserId = req.user.claims.sub;
+      const currentUser = await storage.getUser(currentUserId);
+      
+      if (currentUser?.role !== 'Admin') {
+        return res.status(403).json({ message: "Only admins can manage API keys" });
+      }
+
+      const key = await storage.getApiKeyById(id);
+      if (!key) {
+        return res.status(404).json({ message: "API key not found" });
+      }
+
+      res.json({
+        ...key,
+        hashedKey: undefined,
+      });
+    } catch (error) {
+      console.error("Error fetching API key:", error);
+      res.status(500).json({ message: "Failed to fetch API key" });
+    }
+  });
+
+  app.post('/api/api-keys', isAuthenticated, async (req: any, res) => {
+    try {
+      const currentUserId = req.user.claims.sub;
+      const currentUser = await storage.getUser(currentUserId);
+      
+      if (currentUser?.role !== 'Admin') {
+        return res.status(403).json({ message: "Only admins can create API keys" });
+      }
+
+      const { name, description, scope, expiresAt } = req.body;
+      
+      if (!name) {
+        return res.status(400).json({ message: "Name is required" });
+      }
+
+      if (!scope || !apiKeyScopes.includes(scope)) {
+        return res.status(400).json({ message: "Invalid scope. Must be one of: read_only, read_write, admin" });
+      }
+
+      let expirationDate: Date | undefined;
+      if (expiresAt) {
+        expirationDate = new Date(expiresAt);
+        if (isNaN(expirationDate.getTime())) {
+          return res.status(400).json({ message: "Invalid expiration date" });
+        }
+      }
+
+      const { key, rawKey } = await storage.createApiKey({
+        name,
+        description,
+        scope: scope as ApiKeyScope,
+        userId: currentUserId,
+        createdBy: currentUserId,
+        expiresAt: expirationDate,
+      });
+
+      res.status(201).json({
+        ...key,
+        hashedKey: undefined,
+        rawKey,
+        message: "Store this key securely. It will not be shown again.",
+      });
+    } catch (error) {
+      console.error("Error creating API key:", error);
+      res.status(500).json({ message: "Failed to create API key" });
+    }
+  });
+
+  app.post('/api/api-keys/:id/rotate', isAuthenticated, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const { gracePeriodDays } = req.body;
+      const currentUserId = req.user.claims.sub;
+      const currentUser = await storage.getUser(currentUserId);
+      
+      if (currentUser?.role !== 'Admin') {
+        return res.status(403).json({ message: "Only admins can rotate API keys" });
+      }
+
+      const result = await storage.rotateApiKey(id, gracePeriodDays || 7);
+      if (!result) {
+        return res.status(404).json({ message: "API key not found or already inactive" });
+      }
+
+      res.json({
+        newKey: {
+          ...result.newKey,
+          hashedKey: undefined,
+        },
+        rawKey: result.rawKey,
+        oldKey: {
+          ...result.oldKey,
+          hashedKey: undefined,
+        },
+        message: `New key created. Old key will remain valid until ${result.oldKey.rotationGraceUntil?.toISOString()}. Store the new key securely - it will not be shown again.`,
+      });
+    } catch (error) {
+      console.error("Error rotating API key:", error);
+      res.status(500).json({ message: "Failed to rotate API key" });
+    }
+  });
+
+  app.post('/api/api-keys/:id/revoke', isAuthenticated, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const currentUserId = req.user.claims.sub;
+      const currentUser = await storage.getUser(currentUserId);
+      
+      if (currentUser?.role !== 'Admin') {
+        return res.status(403).json({ message: "Only admins can revoke API keys" });
+      }
+
+      const key = await storage.revokeApiKey(id);
+      if (!key) {
+        return res.status(404).json({ message: "API key not found" });
+      }
+
+      res.json({
+        ...key,
+        hashedKey: undefined,
+        message: "API key has been revoked and is no longer valid.",
+      });
+    } catch (error) {
+      console.error("Error revoking API key:", error);
+      res.status(500).json({ message: "Failed to revoke API key" });
+    }
+  });
+
+  app.delete('/api/api-keys/:id', isAuthenticated, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const currentUserId = req.user.claims.sub;
+      const currentUser = await storage.getUser(currentUserId);
+      
+      if (currentUser?.role !== 'Admin') {
+        return res.status(403).json({ message: "Only admins can delete API keys" });
+      }
+
+      const deleted = await storage.deleteApiKey(id);
+      if (!deleted) {
+        return res.status(404).json({ message: "API key not found" });
+      }
+
+      res.json({ message: "API key deleted successfully" });
+    } catch (error) {
+      console.error("Error deleting API key:", error);
+      res.status(500).json({ message: "Failed to delete API key" });
+    }
+  });
+
+  app.post('/api/api-keys/cleanup', isAuthenticated, async (req: any, res) => {
+    try {
+      const currentUserId = req.user.claims.sub;
+      const currentUser = await storage.getUser(currentUserId);
+      
+      if (currentUser?.role !== 'Admin') {
+        return res.status(403).json({ message: "Only admins can run cleanup" });
+      }
+
+      const expiredCount = await storage.expireOldRotatedKeys();
+      res.json({ 
+        message: `Cleanup completed. ${expiredCount} expired key(s) marked as expired.`,
+        expiredCount 
+      });
+    } catch (error) {
+      console.error("Error during API key cleanup:", error);
+      res.status(500).json({ message: "Failed to run cleanup" });
     }
   });
 
