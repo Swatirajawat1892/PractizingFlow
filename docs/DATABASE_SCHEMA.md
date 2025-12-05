@@ -503,6 +503,51 @@ npm run db:studio
 
 ---
 
+### 13. API Keys Table (`api_keys`)
+
+**Purpose**: Stores secure API keys for external application integrations with rotation and usage tracking.
+
+| Column | Type | Constraints | Description |
+|--------|------|-------------|-------------|
+| `id` | UUID | PRIMARY KEY, DEFAULT gen_random_uuid() | Unique identifier |
+| `name` | VARCHAR(100) | NOT NULL | Human-readable key name |
+| `description` | TEXT | - | Description of key purpose |
+| `prefix` | VARCHAR(12) | NOT NULL, UNIQUE | Public prefix for key lookup |
+| `hashed_key` | VARCHAR(255) | NOT NULL | bcrypt hash of the secret |
+| `scope` | VARCHAR(20) | NOT NULL, DEFAULT 'read_only' | Permission scope |
+| `status` | VARCHAR(20) | NOT NULL, DEFAULT 'active' | Key status |
+| `user_id` | VARCHAR(255) | NOT NULL, FK → users | Owner user |
+| `created_by` | VARCHAR(255) | NOT NULL | Admin who created the key |
+| `expires_at` | TIMESTAMP | - | Optional expiration date |
+| `last_used_at` | TIMESTAMP | - | Last usage timestamp |
+| `usage_count` | INTEGER | NOT NULL, DEFAULT 0 | Number of API calls |
+| `rotated_from` | UUID | - | ID of key this was rotated from |
+| `rotation_grace_until` | TIMESTAMP | - | Grace period for old key |
+| `created_at` | TIMESTAMP | DEFAULT NOW() | Creation timestamp |
+| `updated_at` | TIMESTAMP | DEFAULT NOW() | Last update timestamp |
+
+**Scopes**:
+- `read_only` - GET requests only
+- `read_write` - POST/PATCH/PUT/DELETE on business data
+- `admin` - Full access including user and key management
+
+**Statuses**:
+- `active` - Key is valid
+- `revoked` - Key was manually revoked
+- `expired` - Key has expired or grace period ended
+
+**Indexes**:
+- `idx_api_keys_prefix_status` on (`prefix`, `status`)
+- `idx_api_keys_user` on `user_id`
+- `idx_api_keys_status` on `status`
+
+**Key Format**:
+```
+dk_live_<prefix>_<secret>
+```
+
+---
+
 ## Version History
 
 | Version | Date | Changes |
@@ -510,3 +555,4 @@ npm run db:studio
 | 1.0 | 2024-12 | Initial schema with charges, users, and denial codes |
 | 1.1 | 2024-12 | Added user management fields (lock, active, login tracking) |
 | 1.2 | 2024-12 | Added LLM settings and denial rules tables |
+| 1.3 | 2024-12 | Added API keys table for external integrations |

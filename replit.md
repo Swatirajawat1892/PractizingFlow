@@ -153,6 +153,17 @@ Preferred communication style: Simple, everyday language.
 - Priority ordering and active/inactive status for rule management
 - Quick toggle switch for denial status changes
 
+**API Key System for External Integrations**
+- Secure API keys for programmatic access from external applications
+- Key format: `dk_live_<prefix>_<secret>` with bcrypt hashing (raw keys never stored)
+- Three permission scopes: `read_only`, `read_write`, `admin`
+- Key rotation with configurable grace period (both old and new keys work during transition)
+- Key revocation for immediate access termination
+- Usage tracking with last used timestamps and request counts
+- Optional key expiration dates for time-limited access
+- Admin-only management endpoints at `/api/api-keys`
+- Middleware supports both session auth (web) and API key auth (programmatic)
+
 **Optional Integrations**
 - The attached_assets folder contains SQL Server schema definitions, suggesting potential data migration from legacy SQL Server systems
 - Schema indicates healthcare billing system integration (CPT codes, claim IDs, remittance data)

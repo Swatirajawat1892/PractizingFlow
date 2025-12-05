@@ -10,16 +10,21 @@ DenialFlow provides a RESTful API for programmatic access to denial management f
 
 ## Authentication
 
-DenialFlow uses session-based authentication via Replit Auth (OpenID Connect).
+DenialFlow supports two authentication methods:
 
-### Login Flow
+1. **Session-based** (Web UI) - Via Replit Auth (OpenID Connect)
+2. **API Key-based** (Programmatic) - For external application integrations
+
+### Session Authentication (Web)
+
+#### Login Flow
 
 1. Redirect user to `/api/login`
 2. User authenticates via Replit OIDC
 3. Session cookie is set upon successful authentication
 4. Include session cookie in subsequent requests
 
-### Check Authentication Status
+#### Check Authentication Status
 
 ```http
 GET /api/auth/user
@@ -42,6 +47,202 @@ GET /api/auth/user
 **Response** (Not Authenticated):
 ```
 HTTP 401 Unauthorized
+```
+
+### API Key Authentication (Programmatic)
+
+API keys enable secure programmatic access for external applications, scripts, and integrations.
+
+#### Key Format
+
+```
+dk_live_<prefix>_<secret>
+```
+
+- `dk_live_` - Fixed prefix identifying DenialFlow keys
+- `<prefix>` - 12-character unique identifier for key lookup
+- `<secret>` - 64-character cryptographic secret (bcrypt hashed in database)
+
+#### Using API Keys
+
+Include the API key in your request headers:
+
+**Option 1: Authorization Header (Recommended)**
+```http
+Authorization: Bearer dk_live_abc123def456_<secret>
+```
+
+**Option 2: X-API-Key Header**
+```http
+X-API-Key: dk_live_abc123def456_<secret>
+```
+
+#### API Key Scopes
+
+| Scope | Permissions |
+|-------|-------------|
+| `read_only` | GET requests only - view data |
+| `read_write` | GET, POST, PATCH, PUT, DELETE on business data |
+| `admin` | Full access including user and key management |
+
+#### Key Security Features
+
+- **Hashed Storage**: Keys are bcrypt-hashed; raw keys are never stored
+- **Expiration**: Optional expiration dates for time-limited access
+- **Rotation**: Create new keys with grace period for seamless transitions
+- **Revocation**: Immediately invalidate compromised keys
+- **Usage Tracking**: Monitor last used time and request counts
+
+---
+
+## API Key Management
+
+**(Admin Only)**
+
+### List All API Keys
+
+```http
+GET /api/api-keys
+```
+
+**Response**:
+```json
+[
+  {
+    "id": "uuid-here",
+    "name": "Integration Key",
+    "description": "Used by billing system",
+    "prefix": "abc123def456",
+    "scope": "read_write",
+    "status": "active",
+    "userId": "user-uuid",
+    "createdBy": "admin-uuid",
+    "expiresAt": "2025-12-31T23:59:59Z",
+    "lastUsedAt": "2024-12-05T14:30:00Z",
+    "usageCount": 1234,
+    "createdAt": "2024-12-01T00:00:00Z"
+  }
+]
+```
+
+### Get API Key Details
+
+```http
+GET /api/api-keys/:id
+```
+
+### Create New API Key
+
+```http
+POST /api/api-keys
+```
+
+**Request Body**:
+```json
+{
+  "name": "Billing System Integration",
+  "description": "Read-only access for daily reports",
+  "scope": "read_only",
+  "expiresAt": "2025-12-31T23:59:59Z"
+}
+```
+
+**Response** (201 Created):
+```json
+{
+  "id": "new-key-uuid",
+  "name": "Billing System Integration",
+  "prefix": "abc123def456",
+  "scope": "read_only",
+  "status": "active",
+  "rawKey": "dk_live_abc123def456_abcdef1234567890...",
+  "message": "Store this key securely. It will not be shown again."
+}
+```
+
+**Important**: The `rawKey` is only returned once at creation. Store it securely immediately.
+
+### Rotate API Key
+
+Creates a new key while keeping the old one valid for a grace period.
+
+```http
+POST /api/api-keys/:id/rotate
+```
+
+**Request Body**:
+```json
+{
+  "gracePeriodDays": 7
+}
+```
+
+**Response**:
+```json
+{
+  "newKey": {
+    "id": "new-key-uuid",
+    "prefix": "xyz789abc012",
+    "status": "active"
+  },
+  "rawKey": "dk_live_xyz789abc012_newkeysecret...",
+  "oldKey": {
+    "id": "old-key-uuid",
+    "prefix": "abc123def456",
+    "status": "active",
+    "rotationGraceUntil": "2024-12-12T00:00:00Z"
+  },
+  "message": "New key created. Old key will remain valid until 2024-12-12T00:00:00Z."
+}
+```
+
+#### Rotation Workflow
+
+1. **Create** new key via rotation endpoint
+2. **Update** external applications with new key
+3. **Monitor** both keys work during grace period
+4. **Old key expires** automatically after grace period
+5. **Run cleanup** to mark expired keys (or let them expire on next validation)
+
+### Revoke API Key
+
+Immediately invalidates an API key.
+
+```http
+POST /api/api-keys/:id/revoke
+```
+
+**Response**:
+```json
+{
+  "id": "key-uuid",
+  "status": "revoked",
+  "message": "API key has been revoked and is no longer valid."
+}
+```
+
+### Delete API Key
+
+Permanently removes an API key.
+
+```http
+DELETE /api/api-keys/:id
+```
+
+### Cleanup Expired Keys
+
+Marks keys past their rotation grace period as expired.
+
+```http
+POST /api/api-keys/cleanup
+```
+
+**Response**:
+```json
+{
+  "message": "Cleanup completed. 3 expired key(s) marked as expired.",
+  "expiredCount": 3
+}
 ```
 
 ---
