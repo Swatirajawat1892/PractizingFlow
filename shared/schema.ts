@@ -233,10 +233,16 @@ export const rarc = pgTable("rarc", {
 export type Rarc = typeof rarc.$inferSelect;
 export type InsertRarc = typeof rarc.$inferInsert;
 
-// 3. Valid CARC + RARC combinations
+// 3. Valid CARC + RARC combinations with denial classification
 export const carcRarcLink = pgTable("carc_rarc_link", {
   carcCode: varchar("carc_code", { length: 10 }).notNull().references(() => carc.carcCode, { onDelete: 'cascade' }),
   rarcCode: varchar("rarc_code", { length: 20 }).notNull().references(() => rarc.rarcCode, { onDelete: 'cascade' }),
+  isDenial: boolean("is_denial").notNull().default(false),
+  requiresZeroPayment: boolean("requires_zero_payment").notNull().default(false),
+  category: varchar("category", { length: 100 }),
+  notes: text("notes"),
+  addedDate: timestamp("added_date").defaultNow(),
+  updatedDate: timestamp("updated_date"),
 }, (table) => [
   primaryKey({ columns: [table.carcCode, table.rarcCode] }),
 ]);

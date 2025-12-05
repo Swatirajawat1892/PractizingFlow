@@ -70,9 +70,11 @@ export interface IStorage {
   getAllCarcRarcLinks(): Promise<CarcRarcLink[]>;
   getCarcRarcLink(carcCode: string, rarcCode: string): Promise<CarcRarcLink | undefined>;
   createCarcRarcLink(data: InsertCarcRarcLink): Promise<CarcRarcLink>;
+  updateCarcRarcLink(carcCode: string, rarcCode: string, data: Partial<InsertCarcRarcLink>): Promise<CarcRarcLink | undefined>;
   deleteCarcRarcLink(carcCode: string, rarcCode: string): Promise<boolean>;
   getLinksByCarc(carcCode: string): Promise<CarcRarcLink[]>;
   getLinksByRarc(rarcCode: string): Promise<CarcRarcLink[]>;
+  getCarcRarcLinksWithActions(): Promise<Array<CarcRarcLink & { actions: CarcRarcAction[]; carcDescription?: string; rarcDescription?: string }>>;
 
   // CARC-RARC Action operations
   getActionsByCarcRarc(carcCode: string, rarcCode: string): Promise<CarcRarcAction[]>;
@@ -313,6 +315,31 @@ export class DatabaseStorage implements IStorage {
 
   async getLinksByRarc(rarcCode: string): Promise<CarcRarcLink[]> {
     return await db.select().from(carcRarcLink).where(eq(carcRarcLink.rarcCode, rarcCode));
+  }
+
+  async updateCarcRarcLink(carcCode: string, rarcCode: string, data: Partial<InsertCarcRarcLink>): Promise<CarcRarcLink | undefined> {
+    const [result] = await db.update(carcRarcLink)
+      .set({ ...data, updatedDate: new Date() })
+      .where(and(eq(carcRarcLink.carcCode, carcCode), eq(carcRarcLink.rarcCode, rarcCode)))
+      .returning();
+    return result;
+  }
+
+  async getCarcRarcLinksWithActions(): Promise<Array<CarcRarcLink & { actions: CarcRarcAction[]; carcDescription?: string; rarcDescription?: string }>> {
+    const links = await db.select().from(carcRarcLink).orderBy(asc(carcRarcLink.carcCode), asc(carcRarcLink.rarcCode));
+    const allActions = await db.select().from(carcRarcAction).where(eq(carcRarcAction.isActive, true)).orderBy(asc(carcRarcAction.actionOrder));
+    const allCarcs = await db.select().from(carc);
+    const allRarcs = await db.select().from(rarc);
+    
+    const carcMap = new Map(allCarcs.map(c => [c.carcCode, c.description]));
+    const rarcMap = new Map(allRarcs.map(r => [r.rarcCode, r.description]));
+    
+    return links.map(link => ({
+      ...link,
+      actions: allActions.filter(a => a.carcCode === link.carcCode && a.rarcCode === link.rarcCode),
+      carcDescription: carcMap.get(link.carcCode),
+      rarcDescription: rarcMap.get(link.rarcCode),
+    }));
   }
 
   // CARC-RARC Action operations

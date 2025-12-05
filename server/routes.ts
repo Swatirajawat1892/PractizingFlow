@@ -320,6 +320,38 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Update link with denial classification and criteria
+  app.patch('/api/carc-rarc-links/:carcCode/:rarcCode', isAuthenticated, async (req, res) => {
+    try {
+      const { carcCode, rarcCode } = req.params;
+      const { isDenial, requiresZeroPayment, category, notes } = req.body;
+      const link = await storage.updateCarcRarcLink(carcCode, rarcCode, {
+        isDenial,
+        requiresZeroPayment,
+        category,
+        notes,
+      });
+      if (!link) {
+        return res.status(404).json({ message: "CARC-RARC link not found" });
+      }
+      res.json(link);
+    } catch (error) {
+      console.error("Error updating CARC-RARC link:", error);
+      res.status(500).json({ message: "Failed to update CARC-RARC link" });
+    }
+  });
+
+  // Get all links with their actions and descriptions
+  app.get('/api/carc-rarc-links/with-actions', isAuthenticated, async (req, res) => {
+    try {
+      const links = await storage.getCarcRarcLinksWithActions();
+      res.json(links);
+    } catch (error) {
+      console.error("Error fetching CARC-RARC links with actions:", error);
+      res.status(500).json({ message: "Failed to fetch CARC-RARC links with actions" });
+    }
+  });
+
   // =============================================
   // CARC-RARC Action Routes
   // =============================================
@@ -345,6 +377,32 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error("Error creating action:", error);
       res.status(500).json({ message: "Failed to create action" });
+    }
+  });
+
+  // Batch create actions (for AI-generated actions)
+  app.post('/api/carc-rarc-actions/batch', isAuthenticated, async (req, res) => {
+    try {
+      const { carcCode, rarcCode, actions } = req.body;
+      if (!carcCode || !rarcCode || !Array.isArray(actions) || actions.length === 0) {
+        return res.status(400).json({ message: "CARC code, RARC code, and actions array are required" });
+      }
+      
+      const createdActions = [];
+      for (const action of actions) {
+        const created = await storage.createAction({
+          carcCode,
+          rarcCode,
+          actionOrder: action.actionOrder,
+          actionText: action.actionText,
+        });
+        createdActions.push(created);
+      }
+      
+      res.status(201).json(createdActions);
+    } catch (error) {
+      console.error("Error creating batch actions:", error);
+      res.status(500).json({ message: "Failed to create batch actions" });
     }
   });
 
