@@ -13,7 +13,8 @@ import {
   AlertTriangle,
   Database,
   Link2,
-  Scale
+  Scale,
+  Bot
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -38,6 +39,7 @@ function SidebarContent({ className }: SidebarProps) {
   
   const navItems = [
     { href: "/", icon: LayoutDashboard, label: "Dashboard" },
+    { href: "/ai-assistant", icon: Bot, label: "AI Assistant" },
     { href: "/charges", icon: FileText, label: "Charges & Denials" },
     { href: "/denials", icon: AlertTriangle, label: "Denials Workbench" },
     { href: "/carc-rarc", icon: Database, label: "CARC/RARC Master" },

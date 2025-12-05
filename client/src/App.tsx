@@ -11,6 +11,7 @@ import ChargeDetailsPage from "@/pages/charge-details";
 import DenialsPage from "@/pages/denials";
 import CarcRarcPage from "@/pages/carc-rarc";
 import DenialRulesPage from "@/pages/denial-rules";
+import AIDenialAssistant from "@/pages/ai-denial-assistant";
 import UsersPage from "@/pages/users";
 import SettingsPage from "@/pages/settings";
 import Landing from "@/pages/landing";
@@ -42,6 +43,7 @@ function Router() {
         <Route path="/charges" component={ChargesPage} />
         <Route path="/charges/:id" component={ChargeDetailsPage} />
         <Route path="/denials" component={DenialsPage} />
+        <Route path="/ai-assistant" component={AIDenialAssistant} />
         <Route path="/carc-rarc" component={CarcRarcPage} />
         <Route path="/denial-rules" component={DenialRulesPage} />
         <Route path="/users" component={UsersPage} />
