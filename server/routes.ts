@@ -1310,7 +1310,16 @@ Format your response as clear, organized sections.`;
     }
   });
 
-  // AI Denial Assistant endpoints
+  // =============================================
+  // AI Denial Assistant Endpoints
+  // =============================================
+  // These endpoints power the AI Denial Assistant chat interface.
+  // The assistant has access to comprehensive denial analytics
+  // and can answer data-specific questions about providers, CPT codes,
+  // payers, facilities, trends, and CARC/RARC codes.
+  // IMPORTANT: All analytics exclude PHI (patient names, DOB, SSN, etc.)
+  // =============================================
+
   app.get('/api/ai/denial-insights', isAuthenticated, async (req, res) => {
     try {
       const [topReasons, recoveryPotential] = await Promise.all([

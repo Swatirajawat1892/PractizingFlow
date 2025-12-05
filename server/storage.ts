@@ -1032,9 +1032,19 @@ export class DatabaseStorage implements IStorage {
   }
 
   // =============================================
-  // Enhanced AI Analytics - No PHI
+  // Enhanced AI Analytics Methods
+  // =============================================
+  // These methods provide aggregated denial analytics for the AI Denial Assistant.
+  // IMPORTANT: All methods exclude Protected Health Information (PHI):
+  // - No patient names, DOB, SSN, addresses, or phone numbers
+  // - Only operational/financial metrics are included
   // =============================================
 
+  /**
+   * Get denials grouped by performing provider
+   * Returns top providers by denial count with total amounts
+   * @param limit Maximum number of results (default: 10)
+   */
   async getDenialsByProvider(limit: number = 10): Promise<Array<{ providerName: string; providerId: number | null; denialCount: number; totalAmount: number }>> {
     const results = await db
       .select({
@@ -1060,6 +1070,11 @@ export class DatabaseStorage implements IStorage {
     }));
   }
 
+  /**
+   * Get denials grouped by CPT procedure code
+   * Returns top denied procedures ordered by total denial amount
+   * @param limit Maximum number of results (default: 10)
+   */
   async getDenialsByCptCode(limit: number = 10): Promise<Array<{ cptCode: string; description: string | null; denialCount: number; totalAmount: number }>> {
     const results = await db
       .select({
@@ -1085,6 +1100,11 @@ export class DatabaseStorage implements IStorage {
     }));
   }
 
+  /**
+   * Get denials grouped by insurance payer/company
+   * Includes denial rate calculation (denials / total claims)
+   * @param limit Maximum number of results (default: 10)
+   */
   async getDenialsByPayer(limit: number = 10): Promise<Array<{ payerName: string; denialCount: number; totalAmount: number; claimCount: number; denialRate: number }>> {
     const results = await db
       .select({
@@ -1108,6 +1128,11 @@ export class DatabaseStorage implements IStorage {
     }));
   }
 
+  /**
+   * Get denials grouped by performing facility
+   * Returns top facilities by denial count with total amounts
+   * @param limit Maximum number of results (default: 10)
+   */
   async getDenialsByFacility(limit: number = 10): Promise<Array<{ facilityName: string; facilityId: number | null; denialCount: number; totalAmount: number }>> {
     const results = await db
       .select({
@@ -1133,6 +1158,10 @@ export class DatabaseStorage implements IStorage {
     }));
   }
 
+  /**
+   * Get denials grouped by aging bucket (0-30, 31-60, 61-90, etc.)
+   * Returns denial distribution across receivables aging categories
+   */
   async getDenialsByAgingBucket(): Promise<Array<{ agingBucket: string; denialCount: number; totalAmount: number }>> {
     const results = await db
       .select({
@@ -1152,6 +1181,11 @@ export class DatabaseStorage implements IStorage {
     }));
   }
 
+  /**
+   * Get monthly denial trends over time
+   * Shows denial patterns to identify seasonal trends or anomalies
+   * @param months Number of months to look back (default: 6)
+   */
   async getDenialTrends(months: number = 6): Promise<Array<{ month: string; denialCount: number; totalAmount: number; claimCount: number }>> {
     const results = await db
       .select({
@@ -1173,6 +1207,11 @@ export class DatabaseStorage implements IStorage {
     }));
   }
 
+  /**
+   * Get denials grouped by RARC (Remittance Advice Remark Code)
+   * Enriches results with RARC descriptions from master table
+   * @param limit Maximum number of results (default: 10)
+   */
   async getDenialsByRarcCode(limit: number = 10): Promise<Array<{ rarcCode: string; description: string; denialCount: number; totalAmount: number }>> {
     const results = await db
       .select({
@@ -1205,6 +1244,12 @@ export class DatabaseStorage implements IStorage {
     return enrichedResults;
   }
 
+  /**
+   * Get comprehensive denial analytics for AI Assistant context
+   * Aggregates all analytics methods into a single response
+   * Used by the denial-chat endpoint to provide LLM with data context
+   * @returns Complete analytics object with all denial metrics (no PHI)
+   */
   async getComprehensiveAnalytics(): Promise<DenialAnalytics> {
     const [
       recoveryPotential,
