@@ -52,6 +52,247 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Get single user
+  app.get('/api/users/:id', isAuthenticated, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const user = await storage.getUser(id);
+      if (!user) {
+        return res.status(404).json({ message: "User not found" });
+      }
+      res.json(user);
+    } catch (error) {
+      console.error("Error fetching user:", error);
+      res.status(500).json({ message: "Failed to fetch user" });
+    }
+  });
+
+  // Create new user (admin only)
+  app.post('/api/users', isAuthenticated, async (req: any, res) => {
+    try {
+      const currentUserId = req.user.claims.sub;
+      const currentUser = await storage.getUser(currentUserId);
+      
+      if (currentUser?.role !== 'Admin') {
+        return res.status(403).json({ message: "Only admins can create users" });
+      }
+
+      const { email, firstName, lastName, role, department, phone, notes } = req.body;
+      
+      if (!email) {
+        return res.status(400).json({ message: "Email is required" });
+      }
+
+      // Check if email already exists
+      const existingUser = await storage.getUserByEmail(email);
+      if (existingUser) {
+        return res.status(409).json({ message: "User with this email already exists" });
+      }
+
+      const user = await storage.createUser({
+        email,
+        firstName,
+        lastName,
+        role: role || 'Viewer',
+        department,
+        phone,
+        notes,
+        isActive: true,
+        isLocked: false,
+      });
+      
+      res.status(201).json(user);
+    } catch (error) {
+      console.error("Error creating user:", error);
+      res.status(500).json({ message: "Failed to create user" });
+    }
+  });
+
+  // Update user
+  app.put('/api/users/:id', isAuthenticated, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const currentUserId = req.user.claims.sub;
+      const currentUser = await storage.getUser(currentUserId);
+      
+      // Users can update their own profile, but only admins can update others
+      if (id !== currentUserId && currentUser?.role !== 'Admin') {
+        return res.status(403).json({ message: "You can only update your own profile" });
+      }
+
+      const { firstName, lastName, department, phone, notes, role } = req.body;
+      
+      const updateData: any = { firstName, lastName, department, phone, notes };
+      
+      // Only admins can change roles
+      if (role && currentUser?.role === 'Admin') {
+        if (!['Admin', 'Analyst', 'Viewer'].includes(role)) {
+          return res.status(400).json({ message: "Invalid role" });
+        }
+        updateData.role = role;
+      }
+
+      const user = await storage.updateUser(id, updateData);
+      if (!user) {
+        return res.status(404).json({ message: "User not found" });
+      }
+      
+      res.json(user);
+    } catch (error) {
+      console.error("Error updating user:", error);
+      res.status(500).json({ message: "Failed to update user" });
+    }
+  });
+
+  // Delete user (admin only)
+  app.delete('/api/users/:id', isAuthenticated, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const currentUserId = req.user.claims.sub;
+      const currentUser = await storage.getUser(currentUserId);
+      
+      if (currentUser?.role !== 'Admin') {
+        return res.status(403).json({ message: "Only admins can delete users" });
+      }
+
+      // Prevent deleting yourself
+      if (id === currentUserId) {
+        return res.status(400).json({ message: "Cannot delete your own account" });
+      }
+
+      await storage.deleteUser(id);
+      res.json({ message: "User deleted successfully" });
+    } catch (error) {
+      console.error("Error deleting user:", error);
+      res.status(500).json({ message: "Failed to delete user" });
+    }
+  });
+
+  // Lock user (admin only)
+  app.post('/api/users/:id/lock', isAuthenticated, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const currentUserId = req.user.claims.sub;
+      const currentUser = await storage.getUser(currentUserId);
+      
+      if (currentUser?.role !== 'Admin') {
+        return res.status(403).json({ message: "Only admins can lock users" });
+      }
+
+      // Prevent locking yourself
+      if (id === currentUserId) {
+        return res.status(400).json({ message: "Cannot lock your own account" });
+      }
+
+      const user = await storage.lockUser(id, currentUserId);
+      if (!user) {
+        return res.status(404).json({ message: "User not found" });
+      }
+      
+      res.json(user);
+    } catch (error) {
+      console.error("Error locking user:", error);
+      res.status(500).json({ message: "Failed to lock user" });
+    }
+  });
+
+  // Unlock user (admin only)
+  app.post('/api/users/:id/unlock', isAuthenticated, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const currentUserId = req.user.claims.sub;
+      const currentUser = await storage.getUser(currentUserId);
+      
+      if (currentUser?.role !== 'Admin') {
+        return res.status(403).json({ message: "Only admins can unlock users" });
+      }
+
+      const user = await storage.unlockUser(id);
+      if (!user) {
+        return res.status(404).json({ message: "User not found" });
+      }
+      
+      res.json(user);
+    } catch (error) {
+      console.error("Error unlocking user:", error);
+      res.status(500).json({ message: "Failed to unlock user" });
+    }
+  });
+
+  // Reset user (admin only) - clears lock and login attempts
+  app.post('/api/users/:id/reset', isAuthenticated, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const currentUserId = req.user.claims.sub;
+      const currentUser = await storage.getUser(currentUserId);
+      
+      if (currentUser?.role !== 'Admin') {
+        return res.status(403).json({ message: "Only admins can reset users" });
+      }
+
+      const user = await storage.resetUser(id);
+      if (!user) {
+        return res.status(404).json({ message: "User not found" });
+      }
+      
+      res.json(user);
+    } catch (error) {
+      console.error("Error resetting user:", error);
+      res.status(500).json({ message: "Failed to reset user" });
+    }
+  });
+
+  // Deactivate user (admin only) - soft delete
+  app.post('/api/users/:id/deactivate', isAuthenticated, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const currentUserId = req.user.claims.sub;
+      const currentUser = await storage.getUser(currentUserId);
+      
+      if (currentUser?.role !== 'Admin') {
+        return res.status(403).json({ message: "Only admins can deactivate users" });
+      }
+
+      // Prevent deactivating yourself
+      if (id === currentUserId) {
+        return res.status(400).json({ message: "Cannot deactivate your own account" });
+      }
+
+      const user = await storage.deactivateUser(id);
+      if (!user) {
+        return res.status(404).json({ message: "User not found" });
+      }
+      
+      res.json(user);
+    } catch (error) {
+      console.error("Error deactivating user:", error);
+      res.status(500).json({ message: "Failed to deactivate user" });
+    }
+  });
+
+  // Activate user (admin only)
+  app.post('/api/users/:id/activate', isAuthenticated, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const currentUserId = req.user.claims.sub;
+      const currentUser = await storage.getUser(currentUserId);
+      
+      if (currentUser?.role !== 'Admin') {
+        return res.status(403).json({ message: "Only admins can activate users" });
+      }
+
+      const user = await storage.activateUser(id);
+      if (!user) {
+        return res.status(404).json({ message: "User not found" });
+      }
+      
+      res.json(user);
+    } catch (error) {
+      console.error("Error activating user:", error);
+      res.status(500).json({ message: "Failed to activate user" });
+    }
+  });
+
   // Charges/Denials routes
   app.get('/api/charges', isAuthenticated, async (req, res) => {
     try {
