@@ -1349,41 +1349,70 @@ Format your response as clear, organized sections.`;
         return res.status(400).json({ message: "LLM API key is not configured. Please add LLM_API_KEY to your secrets." });
       }
 
-      // Gather denial context (no PHI)
-      const [topReasons, recoveryPotential, samples] = await Promise.all([
-        storage.getTopDenialReasons(10),
-        storage.getRecoveryPotential(),
+      // Gather comprehensive denial analytics (no PHI)
+      const [analytics, samples] = await Promise.all([
+        storage.getComprehensiveAnalytics(),
         storage.getDenialSamples(15)
       ]);
 
-      // Build context summary for LLM
+      // Build comprehensive context summary for LLM
       const contextSummary = `
-DENIAL DATA CONTEXT:
-- Total Active Denials: ${recoveryPotential.totalDenials}
-- Total Denial Amount: $${Number(recoveryPotential.totalAmount).toFixed(2)}
-- High Priority Amount (aging 61+ days or review needed): $${Number(recoveryPotential.highPriorityAmount).toFixed(2)}
-- Appealable Amount (denials with reason codes): $${Number(recoveryPotential.appealableAmount).toFixed(2)}
+DENIAL DATA SUMMARY:
+- Total Active Denials: ${analytics.summary.totalDenials}
+- Total Denial Amount: $${Number(analytics.summary.totalAmount).toFixed(2)}
+- Average Denial Amount: $${Number(analytics.summary.avgDenialAmount).toFixed(2)}
+- High Priority Amount (aging 61+ days or review needed): $${Number(analytics.summary.highPriorityAmount).toFixed(2)}
+- Appealable Amount (denials with reason codes): $${Number(analytics.summary.appealableAmount).toFixed(2)}
 
-TOP DENIAL REASONS:
-${topReasons.map((r, i) => `${i + 1}. ${r.carcCode}: ${r.description} (${r.count} denials)`).join('\n')}
+TOP 10 PROVIDERS WITH MOST DENIALS:
+${analytics.byProvider.map((p, i) => `${i + 1}. ${p.providerName}: ${p.denialCount} denials, $${Number(p.totalAmount).toFixed(2)} total`).join('\n')}
+
+TOP 10 MOST DENIED CPT CODES (by amount):
+${analytics.byCptCode.map((c, i) => `${i + 1}. ${c.cptCode}${c.description ? ` - ${c.description}` : ''}: ${c.denialCount} denials, $${Number(c.totalAmount).toFixed(2)}`).join('\n')}
+
+TOP 10 PAYERS BY DENIAL COUNT:
+${analytics.byPayer.map((p, i) => `${i + 1}. ${p.payerName}: ${p.denialCount} denials (${p.denialRate}% rate), $${Number(p.totalAmount).toFixed(2)} total, ${p.claimCount} total claims`).join('\n')}
+
+TOP 10 FACILITIES WITH MOST DENIALS:
+${analytics.byFacility.map((f, i) => `${i + 1}. ${f.facilityName}: ${f.denialCount} denials, $${Number(f.totalAmount).toFixed(2)} total`).join('\n')}
+
+DENIALS BY AGING BUCKET:
+${analytics.byAgingBucket.map(a => `- ${a.agingBucket}: ${a.denialCount} denials, $${Number(a.totalAmount).toFixed(2)}`).join('\n')}
+
+TOP 10 DENIAL REASONS (CARC CODES):
+${analytics.byCarcCode.map((r, i) => `${i + 1}. ${r.carcCode}: ${r.description} (${r.count} denials)`).join('\n')}
+
+TOP 10 REMARK CODES (RARC CODES):
+${analytics.byRarcCode.map((r, i) => `${i + 1}. ${r.rarcCode}: ${r.description} (${r.denialCount} denials, $${Number(r.totalAmount).toFixed(2)})`).join('\n')}
+
+MONTHLY DENIAL TRENDS (last 6 months):
+${analytics.trends.map(t => `- ${t.month}: ${t.denialCount} denials ($${Number(t.totalAmount).toFixed(2)}), ${t.claimCount} total claims, ${t.claimCount > 0 ? ((t.denialCount / t.claimCount) * 100).toFixed(1) : 0}% rate`).join('\n')}
 
 RECENT DENIAL SAMPLES (NO PHI):
 ${samples.map(s => `- CPT: ${s.cptCode}, CARC: ${s.carcCode}, RARC: ${s.rarcCode}, Payer: ${s.payer}, Amount: $${s.amount}, Aging: ${s.aging}`).join('\n')}
 `;
 
-      const systemPrompt = settings.systemPrompt || `You are an AI Denial Management Assistant for a healthcare revenue cycle team. Your role is to:
-1. Analyze medical claim denials and identify patterns
-2. Explain CARC (Claim Adjustment Reason Codes) and RARC (Remittance Advice Remark Codes)
-3. Recommend appeal strategies and action plans
-4. Provide insights on denial trends and recovery opportunities
-5. Answer questions about medical billing and denial management
+      const systemPrompt = settings.systemPrompt || `You are an AI Denial Management Assistant for a healthcare revenue cycle team. You have access to comprehensive denial analytics data and can answer specific questions about:
 
-IMPORTANT GUIDELINES:
-- Never mention or ask for patient personal information (names, DOB, SSN, addresses, phone numbers)
-- Focus on billing codes, amounts, aging, payers, and procedures
-- Provide actionable recommendations based on denial reason codes
-- Reference the denial context data provided to give accurate, data-driven answers
-- Be concise but thorough in your explanations
+CAPABILITIES:
+1. Provider Analysis - Which providers have the most denials, highest denial amounts
+2. CPT Code Analysis - Which procedures are most frequently denied, highest denied amounts by CPT
+3. Payer Analysis - Which payers have the highest denial rates, denial counts, and amounts
+4. Facility Analysis - Which facilities have the most denials
+5. Aging Analysis - Denial distribution by aging buckets (0-30, 31-60, 61-90, 91-120, 120+ days)
+6. CARC/RARC Analysis - Top denial reason codes and remark codes with descriptions
+7. Trend Analysis - Monthly denial trends, denial rates over time
+8. Recovery Opportunities - High priority denials, appealable amounts
+9. General Questions - Explain CARC/RARC codes, appeal strategies, denial management best practices
+
+GUIDELINES:
+- You have real denial data - use it to give specific, accurate answers
+- Never mention or ask for patient personal information (names, DOB, SSN, addresses)
+- Focus on providers, facilities, billing codes, payers, amounts, and procedures
+- When asked "who" or "which", reference the specific data provided
+- Provide actionable recommendations based on the data
+- Be concise but thorough in explanations
+- If asked about something not in the data, acknowledge the limitation
 
 ${contextSummary}`;
 
@@ -1494,8 +1523,8 @@ ${contextSummary}`;
         responseTimeMs,
         tokenUsage,
         context: {
-          totalDenials: recoveryPotential.totalDenials,
-          totalAmount: recoveryPotential.totalAmount
+          totalDenials: analytics.summary.totalDenials,
+          totalAmount: analytics.summary.totalAmount
         }
       });
 
