@@ -5,6 +5,9 @@ import type { Express, RequestHandler } from "express";
 import connectPg from "connect-pg-simple";
 import { storage } from "./storage";
 import type { User } from "@shared/schema";
+import createMemoryStore from "memorystore";
+
+const MemoryStore = createMemoryStore(session);
 
 declare global {
   namespace Express {
@@ -22,13 +25,23 @@ declare global {
 
 export function getSession() {
   const sessionTtl = 7 * 24 * 60 * 60 * 1000; // 1 week
-  const pgStore = connectPg(session);
-  const sessionStore = new pgStore({
-    conString: process.env.DATABASE_URL,
-    createTableIfMissing: false,
-    ttl: sessionTtl,
-    tableName: "sessions",
-  });
+
+  let sessionStore;
+
+  if (process.env.DATABASE_URL) {
+    const pgStore = connectPg(session);
+    sessionStore = new pgStore({
+      conString: process.env.DATABASE_URL,
+      createTableIfMissing: false,
+      ttl: sessionTtl / 1000, // connect-pg-simple expects seconds
+      tableName: "sessions",
+    });
+  } else {
+    sessionStore = new MemoryStore({
+      checkPeriod: 86400000 // prune expired entries every 24h
+    });
+  }
+
   return session({
     secret: process.env.SESSION_SECRET || "denialflow-secret-key",
     store: sessionStore,
@@ -58,7 +71,7 @@ export async function setupAuth(app: Express) {
       async (email, password, done) => {
         try {
           const user = await storage.verifyPassword(email, password);
-          
+
           if (!user) {
             const existingUser = await storage.getUserByEmail(email);
             if (existingUser) {
@@ -161,7 +174,7 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
   }
 
   const user = req.user as Express.User;
-  
+
   if (!user.isActive) {
     return res.status(403).json({ message: "Account is deactivated" });
   }

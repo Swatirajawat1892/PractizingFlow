@@ -54,79 +54,79 @@ const commonCarcRarcLinks = [
 ];
 
 const commonActions = [
-  { 
-    carcCode: "CO-16", 
-    rarcCode: "MA130", 
-    actionOrder: 1, 
+  {
+    carcCode: "CO-16",
+    rarcCode: "MA130",
+    actionOrder: 1,
     actionText: "Review claim for missing or incomplete information. Check patient demographics, dates of service, and diagnosis codes.",
     isActive: true
   },
-  { 
-    carcCode: "CO-16", 
-    rarcCode: "MA130", 
-    actionOrder: 2, 
+  {
+    carcCode: "CO-16",
+    rarcCode: "MA130",
+    actionOrder: 2,
     actionText: "Correct the identified errors and resubmit the claim with complete information.",
     isActive: true
   },
-  { 
-    carcCode: "CO-29", 
-    rarcCode: "N522", 
-    actionOrder: 1, 
+  {
+    carcCode: "CO-29",
+    rarcCode: "N522",
+    actionOrder: 1,
     actionText: "Check if timely filing limit has passed. Most payers allow 90-365 days from date of service.",
     isActive: true
   },
-  { 
-    carcCode: "CO-29", 
-    rarcCode: "N522", 
-    actionOrder: 2, 
+  {
+    carcCode: "CO-29",
+    rarcCode: "N522",
+    actionOrder: 2,
     actionText: "If applicable, file an appeal with proof of timely original submission or claim for exception due to payer delays.",
     isActive: true
   },
-  { 
-    carcCode: "CO-50", 
-    rarcCode: "N479", 
-    actionOrder: 1, 
+  {
+    carcCode: "CO-50",
+    rarcCode: "N479",
+    actionOrder: 1,
     actionText: "Review medical necessity documentation. Gather additional clinical notes supporting the service.",
     isActive: true
   },
-  { 
-    carcCode: "CO-50", 
-    rarcCode: "N479", 
-    actionOrder: 2, 
+  {
+    carcCode: "CO-50",
+    rarcCode: "N479",
+    actionOrder: 2,
     actionText: "Submit peer-to-peer review request or formal appeal with supporting documentation.",
     isActive: true
   },
-  { 
-    carcCode: "CO-197", 
-    rarcCode: "N539", 
-    actionOrder: 1, 
+  {
+    carcCode: "CO-197",
+    rarcCode: "N539",
+    actionOrder: 1,
     actionText: "Obtain prior authorization retroactively if allowed by the payer. Check policy for retro-auth window.",
     isActive: true
   },
-  { 
-    carcCode: "CO-197", 
-    rarcCode: "N539", 
-    actionOrder: 2, 
+  {
+    carcCode: "CO-197",
+    rarcCode: "N539",
+    actionOrder: 2,
     actionText: "If retro-auth is denied, file an appeal explaining clinical urgency or administrative error.",
     isActive: true
   },
-  { 
-    carcCode: "CO-22", 
-    rarcCode: "N429", 
-    actionOrder: 1, 
+  {
+    carcCode: "CO-22",
+    rarcCode: "N429",
+    actionOrder: 1,
     actionText: "Verify patient's other insurance coverage and update coordination of benefits.",
     isActive: true
   },
-  { 
-    carcCode: "CO-22", 
-    rarcCode: "N429", 
-    actionOrder: 2, 
+  {
+    carcCode: "CO-22",
+    rarcCode: "N429",
+    actionOrder: 2,
     actionText: "Resubmit to correct primary payer or submit secondary claim with primary EOB.",
     isActive: true
   },
 ];
 
-async function seedCarcRarc() {
+export async function seedCarcRarc() {
   console.log("Starting CARC/RARC seed...");
 
   try {
@@ -177,4 +177,4 @@ async function seedCarcRarc() {
   }
 }
 
-seedCarcRarc().then(() => process.exit(0)).catch(() => process.exit(1));
+// seedCarcRarc().then(() => process.exit(0)).catch(() => process.exit(1));

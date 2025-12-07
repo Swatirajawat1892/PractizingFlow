@@ -62,7 +62,7 @@ export interface IStorage {
   activateUser(id: string): Promise<User | undefined>;
   updateLastLogin(id: string): Promise<User | undefined>;
   incrementLoginAttempts(id: string): Promise<User | undefined>;
-  
+
   // Password operations for local auth
   verifyPassword(email: string, password: string): Promise<User | null>;
   setPassword(userId: string, password: string): Promise<boolean>;
@@ -70,7 +70,8 @@ export interface IStorage {
   validatePasswordResetToken(email: string, token: string): Promise<boolean>;
   resetPasswordWithToken(email: string, token: string, newPassword: string): Promise<boolean>;
   clearPasswordResetToken(userId: string): Promise<boolean>;
-  
+  changePassword(userId: string, current: string, newPass: string): Promise<boolean>;
+
   // Charges/Denials operations
   getAllCharges(): Promise<ChargeReportData[]>;
   getChargeById(id: number): Promise<ChargeReportData | undefined>;
@@ -162,7 +163,7 @@ export interface IStorage {
   getTopDenialReasons(limit?: number): Promise<Array<{ carcCode: string; description: string; count: number }>>;
   getRecoveryPotential(): Promise<{ highPriorityAmount: number; appealableAmount: number; totalDenials: number; totalAmount: number }>;
   getDenialSamples(limit?: number): Promise<Array<{ cptCode: string; carcCode: string; rarcCode: string; payer: string; amount: string; aging: string }>>;
-  
+
   // Enhanced AI Analytics - No PHI
   getDenialsByProvider(limit?: number): Promise<Array<{ providerName: string; providerId: number | null; denialCount: number; totalAmount: number }>>;
   getDenialsByCptCode(limit?: number): Promise<Array<{ cptCode: string; description: string | null; denialCount: number; totalAmount: number }>>;
@@ -252,7 +253,7 @@ export class DatabaseStorage implements IStorage {
         return user;
       }
     }
-    
+
     // Check if a user with this ID already exists
     if (userData.id) {
       const existingById = await db.select().from(users).where(eq(users.id, userData.id));
@@ -268,7 +269,7 @@ export class DatabaseStorage implements IStorage {
         return user;
       }
     }
-    
+
     // Insert new user
     const [user] = await db.insert(users).values(userData).returning();
     return user;
@@ -451,16 +452,30 @@ export class DatabaseStorage implements IStorage {
     return !!user;
   }
 
+  async changePassword(userId: string, current: string, newPass: string): Promise<boolean> {
+    const user = await this.getUser(userId);
+    if (!user || !user.passwordHash) {
+      throw new Error("User not found or has no password set");
+    }
+
+    const isValid = await bcrypt.compare(current, user.passwordHash);
+    if (!isValid) {
+      throw new Error("Incorrect current password");
+    }
+
+    return this.setPassword(userId, newPass);
+  }
+
   async createPasswordResetToken(email: string): Promise<{ token: string; expires: Date } | null> {
     const user = await this.getUserByEmail(email);
     if (!user) {
       return null;
     }
-    
+
     const rawToken = crypto.randomBytes(32).toString("hex");
     const hashedToken = crypto.createHash("sha256").update(rawToken).digest("hex");
     const expires = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
-    
+
     await db
       .update(users)
       .set({
@@ -469,7 +484,7 @@ export class DatabaseStorage implements IStorage {
         updatedAt: new Date(),
       })
       .where(eq(users.id, user.id));
-    
+
     return { token: rawToken, expires };
   }
 
@@ -478,11 +493,11 @@ export class DatabaseStorage implements IStorage {
     if (!user || !user.passwordResetToken || !user.passwordResetExpires) {
       return false;
     }
-    
+
     const hashedToken = crypto.createHash("sha256").update(token).digest("hex");
     const isTokenValid = user.passwordResetToken === hashedToken;
     const isNotExpired = new Date() < user.passwordResetExpires;
-    
+
     return isTokenValid && isNotExpired;
   }
 
@@ -491,12 +506,12 @@ export class DatabaseStorage implements IStorage {
     if (!isValid) {
       return false;
     }
-    
+
     const user = await this.getUserByEmail(email);
     if (!user) {
       return false;
     }
-    
+
     const passwordHash = await bcrypt.hash(newPassword, 10);
     const [updated] = await db
       .update(users)
@@ -508,7 +523,7 @@ export class DatabaseStorage implements IStorage {
       })
       .where(eq(users.id, user.id))
       .returning();
-    
+
     return !!updated;
   }
 
@@ -665,10 +680,10 @@ export class DatabaseStorage implements IStorage {
     const allActions = await db.select().from(carcRarcAction).where(eq(carcRarcAction.isActive, true)).orderBy(asc(carcRarcAction.actionOrder));
     const allCarcs = await db.select().from(carc);
     const allRarcs = await db.select().from(rarc);
-    
+
     const carcMap = new Map(allCarcs.map(c => [c.carcCode, c.description]));
     const rarcMap = new Map(allRarcs.map(r => [r.rarcCode, r.description]));
-    
+
     return links.map(link => ({
       ...link,
       actions: allActions.filter(a => a.carcCode === link.carcCode && a.rarcCode === link.rarcCode),
@@ -717,7 +732,7 @@ export class DatabaseStorage implements IStorage {
 
   async updateLlmCacheUsage(id: number): Promise<CarcRarcLlmCache | undefined> {
     const [result] = await db.update(carcRarcLlmCache)
-      .set({ 
+      .set({
         usageCount: sql`${carcRarcLlmCache.usageCount} + 1`,
         lastUsedDate: new Date()
       })
@@ -799,7 +814,7 @@ export class DatabaseStorage implements IStorage {
   async getDenialsSummary(filters?: DenialFilters): Promise<DenialsSummary> {
     // Build base conditions for denials
     const conditions: any[] = [eq(chargesReportData.denial, "Yes")];
-    
+
     if (filters?.fromDate) {
       conditions.push(sql`${chargesReportData.dosDate} >= ${filters.fromDate}`);
     }
@@ -831,20 +846,20 @@ export class DatabaseStorage implements IStorage {
 
     // Get all denials with conditions
     const denials = await db.select().from(chargesReportData).where(and(...conditions));
-    
+
     // Get all charges for denial rate calculation
     const allCharges = await db.select().from(chargesReportData);
-    
+
     // Calculate summary stats
     const actualDenials = denials.filter(d => !d.reasonCode1?.startsWith('CO-45') || filters?.showContractualAdjustments);
     const patientResp = denials.filter(d => d.reasonCode1?.startsWith('PR') || d.dueBy === 'Patient');
-    
+
     const actualDenialAmount = actualDenials.reduce((sum, d) => sum + parseFloat(d.denialAmount?.toString() || '0'), 0);
     const patientRespAmount = patientResp.reduce((sum, d) => sum + parseFloat(d.denialAmount?.toString() || '0'), 0);
-    
+
     // Calculate denial rate
     const denialRate = allCharges.length > 0 ? (denials.length / allCharges.length) * 100 : 0;
-    
+
     // Calculate average resolution days (using aging for now)
     const daysSum = denials.reduce((sum, d) => {
       const aging = d.aging || '0-30';
@@ -852,7 +867,7 @@ export class DatabaseStorage implements IStorage {
       return sum + (match ? parseInt(match[1]) : 0);
     }, 0);
     const avgResolutionDays = denials.length > 0 ? Math.round(daysSum / denials.length) : 0;
-    
+
     // Find top denial reason
     const reasonCounts: Record<string, { code: string; description: string; count: number }> = {};
     denials.forEach(d => {
@@ -865,10 +880,10 @@ export class DatabaseStorage implements IStorage {
       }
     });
     const topReason = Object.values(reasonCounts).sort((a, b) => b.count - a.count)[0] || null;
-    
+
     // Count pending review
     const pendingReview = denials.filter(d => d.reviewNeeded === true).length;
-    
+
     return {
       actualDenials: { count: actualDenials.length, amount: actualDenialAmount },
       patientResponsibility: { count: patientResp.length, amount: patientRespAmount },
@@ -889,10 +904,10 @@ export class DatabaseStorage implements IStorage {
     const page = filters.page || 1;
     const pageSize = filters.pageSize || 20;
     const offset = (page - 1) * pageSize;
-    
+
     // Build conditions
     const conditions: any[] = [eq(chargesReportData.denial, "Yes")];
-    
+
     if (filters.search) {
       conditions.push(or(
         like(chargesReportData.patientName, `%${filters.search}%`),
@@ -930,7 +945,7 @@ export class DatabaseStorage implements IStorage {
         like(chargesReportData.remarkCode4, `%${filters.rarcCode}%`)
       ));
     }
-    
+
     // Filter out CO-45 if not showing contractual adjustments
     if (!filters.showContractualAdjustments) {
       conditions.push(
@@ -940,13 +955,13 @@ export class DatabaseStorage implements IStorage {
         )
       );
     }
-    
+
     // Get total count
     const countResult = await db.select({ count: sql<number>`count(*)` })
       .from(chargesReportData)
       .where(and(...conditions));
     const total = Number(countResult[0]?.count || 0);
-    
+
     // Get paginated data
     const data = await db.select()
       .from(chargesReportData)
@@ -954,7 +969,7 @@ export class DatabaseStorage implements IStorage {
       .orderBy(desc(chargesReportData.denialAmount))
       .limit(pageSize)
       .offset(offset);
-    
+
     return { data, total, page, pageSize };
   }
 
@@ -966,7 +981,7 @@ export class DatabaseStorage implements IStorage {
 
   async updateLlmSettings(data: Partial<InsertLlmSettings>): Promise<LlmSettings> {
     const existing = await this.getLlmSettings();
-    
+
     if (existing) {
       const [updated] = await db.update(llmSettings)
         .set({ ...data, updatedAt: new Date() })
@@ -1032,7 +1047,7 @@ export class DatabaseStorage implements IStorage {
           eq(denialRule.isActive, true)
         ))
         .limit(1);
-      
+
       if (specificRule.length > 0) {
         return specificRule[0].isDenial;
       }
@@ -1046,7 +1061,7 @@ export class DatabaseStorage implements IStorage {
         eq(denialRule.isActive, true)
       ))
       .limit(1);
-    
+
     if (carcOnlyRule.length > 0) {
       return carcOnlyRule[0].isDenial;
     }
@@ -1399,8 +1414,8 @@ export class DatabaseStorage implements IStorage {
       summary: {
         totalDenials: recoveryPotential.totalDenials,
         totalAmount: recoveryPotential.totalAmount,
-        avgDenialAmount: recoveryPotential.totalDenials > 0 
-          ? Math.round((recoveryPotential.totalAmount / recoveryPotential.totalDenials) * 100) / 100 
+        avgDenialAmount: recoveryPotential.totalDenials > 0
+          ? Math.round((recoveryPotential.totalAmount / recoveryPotential.totalDenials) * 100) / 100
           : 0,
         highPriorityAmount: recoveryPotential.highPriorityAmount,
         appealableAmount: recoveryPotential.appealableAmount
@@ -1428,20 +1443,20 @@ export class DatabaseStorage implements IStorage {
     return crypto.randomBytes(32).toString('hex');
   }
 
-  async createApiKey(data: { 
-    name: string; 
-    description?: string; 
-    scope: ApiKeyScope; 
-    userId: string; 
-    createdBy: string; 
-    expiresAt?: Date 
+  async createApiKey(data: {
+    name: string;
+    description?: string;
+    scope: ApiKeyScope;
+    userId: string;
+    createdBy: string;
+    expiresAt?: Date
   }): Promise<{ key: ApiKey; rawKey: string }> {
     const prefix = this.generateApiKeyPrefix();
     const secret = this.generateApiKeySecret();
     const rawKey = `dk_live_${prefix}_${secret}`;
-    
+
     const hashedKey = await bcrypt.hash(secret, 12);
-    
+
     const [key] = await db.insert(apiKeys).values({
       name: data.name,
       description: data.description,
@@ -1453,7 +1468,7 @@ export class DatabaseStorage implements IStorage {
       expiresAt: data.expiresAt,
       status: 'active',
     }).returning();
-    
+
     return { key, rawKey };
   }
 

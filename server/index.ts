@@ -1,6 +1,9 @@
+
 import express, { type Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes";
 import { serveStatic } from "./static";
+import { seedCarcRarc } from "./seed-carc-rarc";
+import { seedDummyData } from "./seed-dummy";
 
 const app = express();
 
@@ -78,16 +81,25 @@ app.use((req, res, next) => {
     await setupVite(httpServer, app);
   }
 
+  // Seed data if in memory mode (PGlite)
+  if (!process.env.DATABASE_URL) {
+    console.log("Memory DB detected. Seeding initial data...");
+    try {
+      await seedCarcRarc();
+      await seedDummyData();
+    } catch (e) {
+      console.error("Seeding failed:", e);
+    }
+  }
+
   // ALWAYS serve the app on the port specified in the environment variable PORT
   // Other ports are firewalled. Default to 5000 if not specified.
-  // this serves both the API and the client.
-  // It is the only port that is not firewalled.
   const port = parseInt(process.env.PORT || "5000", 10);
   httpServer.listen(
     {
       port,
       host: "0.0.0.0",
-      reusePort: true,
+      // reusePort: true, 
     },
     () => {
       log(`serving on port ${port}`);

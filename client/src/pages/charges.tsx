@@ -29,19 +29,20 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { 
-  Search, 
-  MoreHorizontal, 
-  Eye, 
-  FileEdit, 
-  Send, 
-  ChevronLeft, 
+import {
+  Search,
+  MoreHorizontal,
+  Eye,
+  FileEdit,
+  Send,
+  ChevronLeft,
   ChevronRight,
   Filter,
   Download,
   RefreshCw
 } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
+import { EditChargeDialog } from "@/components/charges/EditChargeDialog";
 
 const ITEMS_PER_PAGE_OPTIONS = [10, 25, 50, 100];
 
@@ -52,20 +53,23 @@ export default function ChargesPage() {
   const [itemsPerPage, setItemsPerPage] = useState(25);
   const [statusFilter, setStatusFilter] = useState<string>("all");
 
+  const [selectedCharge, setSelectedCharge] = useState<ChargeReportData | null>(null);
+  const [isEditOpen, setIsEditOpen] = useState(false);
+
   const { data: charges = [], isLoading, refetch } = useQuery<ChargeReportData[]>({
     queryKey: ["/api/charges"],
   });
 
   // Filter data
   const filteredData = charges.filter(item => {
-    const matchesSearch = 
+    const matchesSearch =
       (item.patientName || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
       (item.insuranceCompanyName || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
       (item.cptCode || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
       (item.reasonCode1 || "").toLowerCase().includes(searchTerm.toLowerCase());
-    
-    const matchesStatus = 
-      statusFilter === "all" || 
+
+    const matchesStatus =
+      statusFilter === "all" ||
       (statusFilter === "denied" && item.denial === "Yes") ||
       (statusFilter === "paid" && item.denial === "No");
 
@@ -92,7 +96,43 @@ export default function ChargesPage() {
     navigate(`/charges/${id}`);
   };
 
-  const handleAction = (action: string, id: number) => {
+  const handleAction = async (action: string, id: number) => {
+    const charge = charges.find(c => c.id === id);
+    if (!charge) return;
+
+    if (action === "Edit") {
+      setSelectedCharge(charge);
+      setIsEditOpen(true);
+      return;
+    }
+
+    if (action === "Resubmit Appeal") {
+      // Direct API call for appeal
+      try {
+        await fetch(`/api/charges/${id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            reviewNeeded: true,
+            reviewComments: `Appeal resubmitted on ${new Date().toLocaleDateString()}`,
+            denial: "Yes" // Ensure it stays denied until resolved
+          })
+        });
+        toast({
+          title: "Appeal Resubmitted",
+          description: `Charge #${id} has been flagged for review.`,
+        });
+        refetch();
+      } catch (e) {
+        toast({
+          title: "Error",
+          description: "Failed to resubmit appeal",
+          variant: "destructive"
+        });
+      }
+      return;
+    }
+
     toast({
       title: `${action} initiated`,
       description: `Action "${action}" for charge #${id} has been initiated.`,
@@ -190,8 +230,8 @@ export default function ChargesPage() {
                 {paginatedData.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={9} className="h-24 text-center text-muted-foreground">
-                      {searchTerm || statusFilter !== "all" 
-                        ? "No records match your search criteria." 
+                      {searchTerm || statusFilter !== "all"
+                        ? "No records match your search criteria."
                         : "No charge records found."}
                     </TableCell>
                   </TableRow>
@@ -348,6 +388,12 @@ export default function ChargesPage() {
           </div>
         </CardContent>
       </Card>
+
+      <EditChargeDialog
+        open={isEditOpen}
+        onOpenChange={setIsEditOpen}
+        charge={selectedCharge}
+      />
     </div>
   );
 }

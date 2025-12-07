@@ -4,23 +4,23 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { 
-  Table, 
-  TableBody, 
-  TableCell, 
-  TableHead, 
-  TableHeader, 
-  TableRow 
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { 
-  DropdownMenu, 
-  DropdownMenuContent, 
-  DropdownMenuItem, 
-  DropdownMenuLabel, 
-  DropdownMenuSeparator, 
-  DropdownMenuTrigger 
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger
 } from "@/components/ui/dropdown-menu";
 import {
   Dialog,
@@ -48,13 +48,13 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { 
-  MoreHorizontal, 
-  Search, 
-  Shield, 
-  UserPlus, 
-  Lock, 
-  Unlock, 
+import {
+  MoreHorizontal,
+  Search,
+  Shield,
+  UserPlus,
+  Lock,
+  Unlock,
   RefreshCw,
   UserCheck,
   UserX,
@@ -79,16 +79,16 @@ export default function UsersPage() {
   const [isViewDialogOpen, setIsViewDialogOpen] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
-  
+
   const queryClient = useQueryClient();
   const { user: currentUser, refetch: refetchAuth } = useAuth();
   const isAdmin = currentUser?.role === 'Admin';
-  
+
   // Refetch auth on page mount to ensure fresh role data
   useEffect(() => {
     refetchAuth();
   }, [refetchAuth]);
-  
+
   const { data: users = [], isLoading } = useQuery<User[]>({
     queryKey: ["/api/users"],
   });
@@ -228,20 +228,20 @@ export default function UsersPage() {
 
   // Filtered users
   const filteredUsers = users.filter(user => {
-    const matchesSearch = 
+    const matchesSearch =
       (user.firstName || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
       (user.lastName || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
       (user.email || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
       (user.department || "").toLowerCase().includes(searchTerm.toLowerCase());
-    
+
     const matchesRole = roleFilter === "all" || user.role === roleFilter;
-    
-    const matchesStatus = 
+
+    const matchesStatus =
       statusFilter === "all" ||
       (statusFilter === "active" && user.isActive !== false && !user.isLocked) ||
       (statusFilter === "inactive" && user.isActive === false) ||
       (statusFilter === "locked" && user.isLocked === true);
-    
+
     return matchesSearch && matchesRole && matchesStatus;
   });
 
@@ -348,8 +348,8 @@ export default function UsersPage() {
             <div className="flex flex-col md:flex-row gap-2">
               <div className="relative w-full md:w-64">
                 <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
-                <Input 
-                  placeholder="Search users..." 
+                <Input
+                  placeholder="Search users..."
                   className="pl-8 h-9"
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
@@ -397,171 +397,171 @@ export default function UsersPage() {
               </div>
             </div>
           ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-[280px]">User</TableHead>
-                <TableHead>Role</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Department</TableHead>
-                <TableHead>Last Login</TableHead>
-                <TableHead className="text-right">Actions</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {filteredUsers.map((user) => (
-                <TableRow key={user.id} data-testid={`row-user-${user.id}`}>
-                  <TableCell>
-                    <div className="flex items-center gap-3">
-                      <Avatar className="h-9 w-9">
-                        <AvatarImage src={user.profileImageUrl || undefined} />
-                        <AvatarFallback>{getUserInitials(user)}</AvatarFallback>
-                      </Avatar>
-                      <div className="flex flex-col">
-                        <span className="font-medium text-sm">{getUserName(user)}</span>
-                        <span className="text-xs text-muted-foreground">{user.email}</span>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-[280px]">User</TableHead>
+                  <TableHead>Role</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Department</TableHead>
+                  <TableHead>Last Login</TableHead>
+                  <TableHead className="text-right">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {filteredUsers.map((user) => (
+                  <TableRow key={user.id} data-testid={`row-user-${user.id}`}>
+                    <TableCell>
+                      <div className="flex items-center gap-3">
+                        <Avatar className="h-9 w-9">
+                          <AvatarImage src={user.profileImageUrl || undefined} />
+                          <AvatarFallback>{getUserInitials(user)}</AvatarFallback>
+                        </Avatar>
+                        <div className="flex flex-col">
+                          <span className="font-medium text-sm">{getUserName(user)}</span>
+                          <span className="text-xs text-muted-foreground">{user.email}</span>
+                        </div>
                       </div>
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    {isAdmin && user.id !== currentUser?.id ? (
-                      <Select 
-                        value={user.role || 'Viewer'} 
-                        onValueChange={(role) => updateRoleMutation.mutate({ id: user.id, role })}
-                      >
-                        <SelectTrigger className="w-28 h-8" data-testid={`select-role-${user.id}`}>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="Admin">Admin</SelectItem>
-                          <SelectItem value="Analyst">Analyst</SelectItem>
-                          <SelectItem value="Viewer">Viewer</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    ) : (
-                      getRoleBadge(user.role)
-                    )}
-                  </TableCell>
-                  <TableCell>{getStatusBadge(user)}</TableCell>
-                  <TableCell className="text-muted-foreground text-sm">
-                    {user.department || "-"}
-                  </TableCell>
-                  <TableCell className="text-muted-foreground text-sm">
-                    {user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleDateString() : "Never"}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button variant="ghost" className="h-8 w-8 p-0" data-testid={`button-actions-${user.id}`}>
-                          <span className="sr-only">Open menu</span>
-                          <MoreHorizontal className="h-4 w-4" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        <DropdownMenuLabel>Actions</DropdownMenuLabel>
-                        <DropdownMenuItem 
-                          onClick={() => {
-                            setSelectedUser(user);
-                            setIsViewDialogOpen(true);
-                          }}
-                          data-testid={`action-view-${user.id}`}
+                    </TableCell>
+                    <TableCell>
+                      {isAdmin && user.id !== currentUser?.id ? (
+                        <Select
+                          value={user.role || 'Viewer'}
+                          onValueChange={(role) => updateRoleMutation.mutate({ id: user.id, role })}
                         >
-                          <Eye className="mr-2 h-4 w-4" />
-                          View Details
-                        </DropdownMenuItem>
-                        {(isAdmin || user.id === currentUser?.id) && (
-                          <DropdownMenuItem 
+                          <SelectTrigger className="w-28 h-8" data-testid={`select-role-${user.id}`}>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="Admin">Admin</SelectItem>
+                            <SelectItem value="Analyst">Analyst</SelectItem>
+                            <SelectItem value="Viewer">Viewer</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      ) : (
+                        getRoleBadge(user.role)
+                      )}
+                    </TableCell>
+                    <TableCell>{getStatusBadge(user)}</TableCell>
+                    <TableCell className="text-muted-foreground text-sm">
+                      {user.department || "-"}
+                    </TableCell>
+                    <TableCell className="text-muted-foreground text-sm">
+                      {user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleDateString() : "Never"}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button variant="ghost" className="h-8 w-8 p-0" data-testid={`button-actions-${user.id}`}>
+                            <span className="sr-only">Open menu</span>
+                            <MoreHorizontal className="h-4 w-4" />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuLabel>Actions</DropdownMenuLabel>
+                          <DropdownMenuItem
                             onClick={() => {
                               setSelectedUser(user);
-                              setIsEditDialogOpen(true);
+                              setIsViewDialogOpen(true);
                             }}
-                            data-testid={`action-edit-${user.id}`}
+                            data-testid={`action-view-${user.id}`}
                           >
-                            <Pencil className="mr-2 h-4 w-4" />
-                            Edit User
+                            <Eye className="mr-2 h-4 w-4" />
+                            View Details
                           </DropdownMenuItem>
-                        )}
-                        {isAdmin && user.id !== currentUser?.id && (
-                          <>
-                            <DropdownMenuSeparator />
-                            {user.isLocked ? (
-                              <DropdownMenuItem 
-                                onClick={() => unlockUserMutation.mutate(user.id)}
-                                data-testid={`action-unlock-${user.id}`}
-                              >
-                                <Unlock className="mr-2 h-4 w-4" />
-                                Unlock User
-                              </DropdownMenuItem>
-                            ) : (
-                              <DropdownMenuItem 
-                                onClick={() => lockUserMutation.mutate(user.id)}
-                                data-testid={`action-lock-${user.id}`}
-                              >
-                                <Lock className="mr-2 h-4 w-4" />
-                                Lock User
-                              </DropdownMenuItem>
-                            )}
-                            <DropdownMenuItem 
-                              onClick={() => resetUserMutation.mutate(user.id)}
-                              data-testid={`action-reset-${user.id}`}
-                            >
-                              <RefreshCw className="mr-2 h-4 w-4" />
-                              Reset User
-                            </DropdownMenuItem>
-                            <DropdownMenuSeparator />
-                            {user.isActive === false ? (
-                              <DropdownMenuItem 
-                                onClick={() => activateUserMutation.mutate(user.id)}
-                                data-testid={`action-activate-${user.id}`}
-                              >
-                                <UserCheck className="mr-2 h-4 w-4" />
-                                Activate User
-                              </DropdownMenuItem>
-                            ) : (
-                              <DropdownMenuItem 
-                                onClick={() => deactivateUserMutation.mutate(user.id)}
-                                data-testid={`action-deactivate-${user.id}`}
-                              >
-                                <UserX className="mr-2 h-4 w-4" />
-                                Deactivate User
-                              </DropdownMenuItem>
-                            )}
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem 
-                              className="text-destructive"
+                          {(isAdmin || user.id === currentUser?.id) && (
+                            <DropdownMenuItem
                               onClick={() => {
                                 setSelectedUser(user);
-                                setIsDeleteDialogOpen(true);
+                                setIsEditDialogOpen(true);
                               }}
-                              data-testid={`action-delete-${user.id}`}
+                              data-testid={`action-edit-${user.id}`}
                             >
-                              <Trash2 className="mr-2 h-4 w-4" />
-                              Delete User
+                              <Pencil className="mr-2 h-4 w-4" />
+                              Edit User
                             </DropdownMenuItem>
-                          </>
-                        )}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+                          )}
+                          {isAdmin && user.id !== currentUser?.id && (
+                            <>
+                              <DropdownMenuSeparator />
+                              {user.isLocked ? (
+                                <DropdownMenuItem
+                                  onClick={() => unlockUserMutation.mutate(user.id)}
+                                  data-testid={`action-unlock-${user.id}`}
+                                >
+                                  <Unlock className="mr-2 h-4 w-4" />
+                                  Unlock User
+                                </DropdownMenuItem>
+                              ) : (
+                                <DropdownMenuItem
+                                  onClick={() => lockUserMutation.mutate(user.id)}
+                                  data-testid={`action-lock-${user.id}`}
+                                >
+                                  <Lock className="mr-2 h-4 w-4" />
+                                  Lock User
+                                </DropdownMenuItem>
+                              )}
+                              <DropdownMenuItem
+                                onClick={() => resetUserMutation.mutate(user.id)}
+                                data-testid={`action-reset-${user.id}`}
+                              >
+                                <RefreshCw className="mr-2 h-4 w-4" />
+                                Reset User
+                              </DropdownMenuItem>
+                              <DropdownMenuSeparator />
+                              {user.isActive === false ? (
+                                <DropdownMenuItem
+                                  onClick={() => activateUserMutation.mutate(user.id)}
+                                  data-testid={`action-activate-${user.id}`}
+                                >
+                                  <UserCheck className="mr-2 h-4 w-4" />
+                                  Activate User
+                                </DropdownMenuItem>
+                              ) : (
+                                <DropdownMenuItem
+                                  onClick={() => deactivateUserMutation.mutate(user.id)}
+                                  data-testid={`action-deactivate-${user.id}`}
+                                >
+                                  <UserX className="mr-2 h-4 w-4" />
+                                  Deactivate User
+                                </DropdownMenuItem>
+                              )}
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem
+                                className="text-destructive"
+                                onClick={() => {
+                                  setSelectedUser(user);
+                                  setIsDeleteDialogOpen(true);
+                                }}
+                                data-testid={`action-delete-${user.id}`}
+                              >
+                                <Trash2 className="mr-2 h-4 w-4" />
+                                Delete User
+                              </DropdownMenuItem>
+                            </>
+                          )}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
           )}
         </CardContent>
       </Card>
 
       {/* Add User Dialog */}
-      <AddUserDialog 
-        open={isAddDialogOpen} 
+      <AddUserDialog
+        open={isAddDialogOpen}
         onOpenChange={setIsAddDialogOpen}
         onSubmit={(data) => createUserMutation.mutate(data)}
         isLoading={createUserMutation.isPending}
       />
 
       {/* Edit User Dialog */}
-      <EditUserDialog 
-        open={isEditDialogOpen} 
+      <EditUserDialog
+        open={isEditDialogOpen}
         onOpenChange={setIsEditDialogOpen}
         user={selectedUser}
         onSubmit={(data) => selectedUser && updateUserMutation.mutate({ id: selectedUser.id, data })}
@@ -570,8 +570,8 @@ export default function UsersPage() {
       />
 
       {/* View User Dialog */}
-      <ViewUserDialog 
-        open={isViewDialogOpen} 
+      <ViewUserDialog
+        open={isViewDialogOpen}
         onOpenChange={setIsViewDialogOpen}
         user={selectedUser}
       />
@@ -587,7 +587,7 @@ export default function UsersPage() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel data-testid="button-cancel-delete">Cancel</AlertDialogCancel>
-            <AlertDialogAction 
+            <AlertDialogAction
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
               onClick={() => selectedUser && deleteUserMutation.mutate(selectedUser.id)}
               data-testid="button-confirm-delete"
@@ -602,13 +602,13 @@ export default function UsersPage() {
 }
 
 // Add User Dialog Component
-function AddUserDialog({ 
-  open, 
-  onOpenChange, 
+function AddUserDialog({
+  open,
+  onOpenChange,
   onSubmit,
-  isLoading 
-}: { 
-  open: boolean; 
+  isLoading
+}: {
+  open: boolean;
   onOpenChange: (open: boolean) => void;
   onSubmit: (data: any) => void;
   isLoading: boolean;
@@ -749,15 +749,15 @@ function AddUserDialog({
 }
 
 // Edit User Dialog Component
-function EditUserDialog({ 
-  open, 
-  onOpenChange, 
+function EditUserDialog({
+  open,
+  onOpenChange,
   user,
   onSubmit,
   isLoading,
   isAdmin
-}: { 
-  open: boolean; 
+}: {
+  open: boolean;
   onOpenChange: (open: boolean) => void;
   user: User | null;
   onSubmit: (data: any) => void;
@@ -774,8 +774,8 @@ function EditUserDialog({
   });
 
   // Update form when user changes
-  useState(() => {
-    if (user) {
+  useEffect(() => {
+    if (user && open) {
       setFormData({
         firstName: user.firstName || "",
         lastName: user.lastName || "",
@@ -785,19 +785,7 @@ function EditUserDialog({
         notes: user.notes || "",
       });
     }
-  });
-
-  // Use effect to update form data when user changes
-  if (user && formData.firstName !== (user.firstName || "") && open) {
-    setFormData({
-      firstName: user.firstName || "",
-      lastName: user.lastName || "",
-      role: user.role || "Viewer",
-      department: user.department || "",
-      phone: user.phone || "",
-      notes: user.notes || "",
-    });
-  }
+  }, [user, open]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -893,12 +881,12 @@ function EditUserDialog({
 }
 
 // View User Dialog Component
-function ViewUserDialog({ 
-  open, 
-  onOpenChange, 
+function ViewUserDialog({
+  open,
+  onOpenChange,
   user
-}: { 
-  open: boolean; 
+}: {
+  open: boolean;
   onOpenChange: (open: boolean) => void;
   user: User | null;
 }) {
