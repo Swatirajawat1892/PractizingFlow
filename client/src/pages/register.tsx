@@ -21,9 +21,35 @@ export default function Register() {
         email: "",
         password: "",
     });
+    const [errors, setErrors] = useState<{
+        firstName?: string;
+        lastName?: string;
+        email?: string;
+        password?: string;
+    }>({});
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        const newErrors: typeof errors = {};
+
+        if (!formData.firstName.trim()) {
+            newErrors.firstName = "First name is required";
+        }
+        if (!formData.lastName.trim()) {
+            newErrors.lastName = "Last name is required";
+        }
+        if (!formData.email.trim()) {
+            newErrors.email = "Email is required";
+        }
+        if (!formData.password.trim()) {
+            newErrors.password = "Password is required";
+        }
+
+        if (Object.keys(newErrors).length > 0) {
+            setErrors(newErrors);
+            return;
+        }
+
         setIsLoading(true);
 
         try {
@@ -81,7 +107,7 @@ export default function Register() {
                         <CardDescription>Enter your details to register</CardDescription>
                     </CardHeader>
                     <CardContent>
-                        <form onSubmit={handleSubmit} className="space-y-4">
+                        <form onSubmit={handleSubmit} noValidate className="space-y-4">
                             <div className="grid grid-cols-2 gap-4">
                                 <div className="space-y-2">
                                     <Label htmlFor="firstName">First Name</Label>
@@ -90,10 +116,15 @@ export default function Register() {
                                         type="text"
                                         placeholder="John"
                                         value={formData.firstName}
-                                        onChange={(e) => setFormData({ ...formData, firstName: e.target.value })}
-                                        required
+                                        onChange={(e) => {
+                                            setFormData({ ...formData, firstName: e.target.value });
+                                            if (errors.firstName) setErrors({ ...errors, firstName: undefined });
+                                        }}
                                         disabled={isLoading}
                                     />
+                                    {errors.firstName && (
+                                        <p className="mt-1 text-xs text-red-500">{errors.firstName}</p>
+                                    )}
                                 </div>
                                 <div className="space-y-2">
                                     <Label htmlFor="lastName">Last Name</Label>
@@ -102,10 +133,15 @@ export default function Register() {
                                         type="text"
                                         placeholder="Doe"
                                         value={formData.lastName}
-                                        onChange={(e) => setFormData({ ...formData, lastName: e.target.value })}
-                                        required
+                                        onChange={(e) => {
+                                            setFormData({ ...formData, lastName: e.target.value });
+                                            if (errors.lastName) setErrors({ ...errors, lastName: undefined });
+                                        }}
                                         disabled={isLoading}
                                     />
+                                    {errors.lastName && (
+                                        <p className="mt-1 text-xs text-red-500">{errors.lastName}</p>
+                                    )}
                                 </div>
                             </div>
                             <div className="space-y-2">
@@ -115,10 +151,15 @@ export default function Register() {
                                     type="email"
                                     placeholder="you@example.com"
                                     value={formData.email}
-                                    onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                                    required
+                                    onChange={(e) => {
+                                        setFormData({ ...formData, email: e.target.value });
+                                        if (errors.email) setErrors({ ...errors, email: undefined });
+                                    }}
                                     disabled={isLoading}
                                 />
+                                {errors.email && (
+                                    <p className="mt-1 text-xs text-red-500">{errors.email}</p>
+                                )}
                             </div>
                             <div className="space-y-2">
                                 <Label htmlFor="password">Password</Label>
@@ -128,15 +169,17 @@ export default function Register() {
                                         type={showPassword ? "text" : "password"}
                                         placeholder="Create a password"
                                         value={formData.password}
-                                        onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                                        required
+                                        onChange={(e) => {
+                                            setFormData({ ...formData, password: e.target.value });
+                                            if (errors.password) setErrors({ ...errors, password: undefined });
+                                        }}
                                         disabled={isLoading}
                                     />
                                     <Button
                                         type="button"
                                         variant="ghost"
                                         size="icon"
-                                        className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
+                                        className="absolute right-0 top-0 h-full px-3 hover:bg-transparent cursor-pointer"
                                         onClick={() => setShowPassword(!showPassword)}
                                     >
                                         {showPassword ? (
@@ -146,10 +189,13 @@ export default function Register() {
                                         )}
                                     </Button>
                                 </div>
+                                {errors.password && (
+                                    <p className="mt-1 text-xs text-red-500">{errors.password}</p>
+                                )}
                             </div>
                             <Button
                                 type="submit"
-                                className="w-full"
+                                className="w-full cursor-pointer"
                                 disabled={isLoading}
                             >
                                 {isLoading ? (
@@ -169,8 +215,9 @@ export default function Register() {
                     Already have an account?{" "}
                     <Button
                         variant="link"
-                        className="px-1 text-sm"
+                        className="px-1 text-sm cursor-pointer"
                         onClick={() => setLocation("/login")}
+                        data-testid="link-sign-in"
                     >
                         Sign In
                     </Button>

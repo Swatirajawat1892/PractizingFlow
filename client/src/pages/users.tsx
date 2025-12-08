@@ -311,7 +311,7 @@ export default function UsersPage() {
           </p>
         </div>
         {isAdmin && (
-          <Button onClick={() => setIsAddDialogOpen(true)} data-testid="button-add-user">
+          <Button className="cursor-pointer" onClick={() => setIsAddDialogOpen(true)} data-testid="button-add-user">
             <UserPlus className="h-4 w-4 mr-2" />
             Add User
           </Button>
@@ -375,26 +375,26 @@ export default function UsersPage() {
                 />
               </div>
               <Select value={roleFilter} onValueChange={setRoleFilter}>
-                <SelectTrigger className="w-full md:w-32 h-9" data-testid="select-role-filter">
+                <SelectTrigger className="w-full md:w-32 h-9 cursor-pointer" data-testid="select-role-filter">
                   <SelectValue placeholder="Role" />
                 </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Roles</SelectItem>
-                  <SelectItem value="Admin">Admin</SelectItem>
-                  <SelectItem value="Analyst">Analyst</SelectItem>
-                  <SelectItem value="Viewer">Viewer</SelectItem>
+                <SelectContent className="cursor-pointer">
+                  <SelectItem className="cursor-pointer" value="all">All Roles</SelectItem>
+                  <SelectItem className="cursor-pointer" value="Admin">Admin</SelectItem>
+                  <SelectItem className="cursor-pointer" value="Analyst">Analyst</SelectItem>
+                  <SelectItem className="cursor-pointer" value="Viewer">Viewer</SelectItem>
                 </SelectContent>
               </Select>
               <Select value={statusFilter} onValueChange={setStatusFilter}>
-                <SelectTrigger className="w-full md:w-32 h-9" data-testid="select-status-filter">
+                <SelectTrigger className="w-full md:w-32 h-9 cursor-pointer" data-testid="select-status-filter">
                   <SelectValue placeholder="Status" />
                 </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Status</SelectItem>
+                <SelectContent className="cursor-pointer">
+                  <SelectItem className="cursor-pointer" value="all">All Status</SelectItem>
                   <SelectItem value="active">Active</SelectItem>
-                  <SelectItem value="pending">Pending Approval</SelectItem>
-                  <SelectItem value="inactive">Inactive</SelectItem>
-                  <SelectItem value="locked">Locked</SelectItem>
+                  <SelectItem className="cursor-pointer" value="pending">Pending Approval</SelectItem>
+                  <SelectItem className="cursor-pointer" value="inactive">Inactive</SelectItem>
+                  <SelectItem className="cursor-pointer" value="locked">Locked</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -448,13 +448,13 @@ export default function UsersPage() {
                           value={user.role || 'Viewer'}
                           onValueChange={(role) => updateRoleMutation.mutate({ id: user.id, role })}
                         >
-                          <SelectTrigger className="w-28 h-8" data-testid={`select-role-${user.id}`}>
+                          <SelectTrigger className="w-28 h-8 cursor-pointer" data-testid={`select-role-${user.id}`}>
                             <SelectValue />
                           </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="Admin">Admin</SelectItem>
-                            <SelectItem value="Analyst">Analyst</SelectItem>
-                            <SelectItem value="Viewer">Viewer</SelectItem>
+                          <SelectContent className="cursor-pointer">
+                            <SelectItem className="cursor-pointer" value="Admin">Admin</SelectItem>
+                            <SelectItem className="cursor-pointer" value="Analyst">Analyst</SelectItem>
+                            <SelectItem className="cursor-pointer" value="Viewer">Viewer</SelectItem>
                           </SelectContent>
                         </Select>
                       ) : (
@@ -471,32 +471,34 @@ export default function UsersPage() {
                     <TableCell className="text-right">
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
-                          <Button variant="ghost" className="h-8 w-8 p-0" data-testid={`button-actions-${user.id}`}>
+                          <Button variant="ghost" className="h-8 w-8 p-0 cursor-pointer" data-testid={`button-actions-${user.id}`}>
                             <span className="sr-only">Open menu</span>
-                            <MoreHorizontal className="h-4 w-4" />
+                            <MoreHorizontal className="h-4 w-4 cursor-pointer" />
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
                           <DropdownMenuLabel>Actions</DropdownMenuLabel>
                           <DropdownMenuItem
+                            className="cursor-pointer"
                             onClick={() => {
                               setSelectedUser(user);
                               setIsViewDialogOpen(true);
                             }}
                             data-testid={`action-view-${user.id}`}
                           >
-                            <Eye className="mr-2 h-4 w-4" />
+                            <Eye className="mr-2 h-4 w-4 cursor-pointer" />
                             View Details
                           </DropdownMenuItem>
                           {(isAdmin || user.id === currentUser?.id) && (
                             <DropdownMenuItem
+                              className="cursor-pointer"
                               onClick={() => {
                                 setSelectedUser(user);
                                 setIsEditDialogOpen(true);
                               }}
                               data-testid={`action-edit-${user.id}`}
                             >
-                              <Pencil className="mr-2 h-4 w-4" />
+                              <Pencil className="mr-2 h-4 w-4 cursor-pointer" />
                               Edit User
                             </DropdownMenuItem>
                           )}
@@ -505,65 +507,71 @@ export default function UsersPage() {
                               <DropdownMenuSeparator />
                               {user.isApproved === false && (
                                 <DropdownMenuItem
+                                  className="cursor-pointer"
                                   onClick={() => approveUserMutation.mutate(user.id)}
                                   data-testid={`action-approve-${user.id}`}
                                 >
-                                  <UserCheck className="mr-2 h-4 w-4" />
+                                  <UserCheck className="mr-2 h-4 w-4 cursor-pointer" />
                                   Approve User
                                 </DropdownMenuItem>
                               )}
                               {user.isLocked ? (
                                 <DropdownMenuItem
+                                  className="cursor-pointer"
                                   onClick={() => unlockUserMutation.mutate(user.id)}
                                   data-testid={`action-unlock-${user.id}`}
                                 >
-                                  <Unlock className="mr-2 h-4 w-4" />
+                                  <Unlock className="mr-2 h-4 w-4 cursor-pointer" />
                                   Unlock User
                                 </DropdownMenuItem>
                               ) : (
                                 <DropdownMenuItem
+                                  className="cursor-pointer"
                                   onClick={() => lockUserMutation.mutate(user.id)}
                                   data-testid={`action-lock-${user.id}`}
                                 >
-                                  <Lock className="mr-2 h-4 w-4" />
+                                  <Lock className="mr-2 h-4 w-4 cursor-pointer" />
                                   Lock User
                                 </DropdownMenuItem>
                               )}
                               <DropdownMenuItem
+                                className="cursor-pointer"
                                 onClick={() => resetUserMutation.mutate(user.id)}
                                 data-testid={`action-reset-${user.id}`}
                               >
-                                <RefreshCw className="mr-2 h-4 w-4" />
+                                <RefreshCw className="mr-2 h-4 w-4 cursor-pointer text-blue-600" />
                                 Reset User
                               </DropdownMenuItem>
                               <DropdownMenuSeparator />
                               {user.isActive === false ? (
                                 <DropdownMenuItem
+                                  className="cursor-pointer"
                                   onClick={() => activateUserMutation.mutate(user.id)}
                                   data-testid={`action-activate-${user.id}`}
                                 >
-                                  <UserCheck className="mr-2 h-4 w-4" />
+                                  <UserCheck className="mr-2 h-4 w-4 cursor-pointer text-green-600" />
                                   Activate User
                                 </DropdownMenuItem>
                               ) : (
                                 <DropdownMenuItem
+                                  className="cursor-pointer"
                                   onClick={() => deactivateUserMutation.mutate(user.id)}
                                   data-testid={`action-deactivate-${user.id}`}
                                 >
-                                  <UserX className="mr-2 h-4 w-4" />
+                                  <UserX className="mr-2 h-4 w-4 cursor-pointer text-red-600" />
                                   Deactivate User
                                 </DropdownMenuItem>
                               )}
                               <DropdownMenuSeparator />
                               <DropdownMenuItem
-                                className="text-destructive"
+                                className="cursor-pointer text-destructive"
                                 onClick={() => {
                                   setSelectedUser(user);
                                   setIsDeleteDialogOpen(true);
                                 }}
                                 data-testid={`action-delete-${user.id}`}
                               >
-                                <Trash2 className="mr-2 h-4 w-4" />
+                                <Trash2 className="mr-2 h-4 w-4 cursor-pointer text-destructive" />
                                 Delete User
                               </DropdownMenuItem>
                             </>
@@ -614,12 +622,13 @@ export default function UsersPage() {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel data-testid="button-cancel-delete">Cancel</AlertDialogCancel>
+            <AlertDialogCancel className="cursor-pointer" data-testid="button-cancel-delete">Cancel</AlertDialogCancel>
             <AlertDialogAction
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              className="cursor-pointer bg-destructive text-destructive-foreground hover:bg-destructive/90"
               onClick={() => selectedUser && deleteUserMutation.mutate(selectedUser.id)}
               data-testid="button-confirm-delete"
             >
+              <Trash2 className="mr-2 h-4 w-4 cursor-pointer text-destructive" />
               Delete
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -651,9 +660,33 @@ function AddUserDialog({
     notes: "",
   });
 
+  const [errors, setErrors] = useState<{
+    email?: string;
+    firstName?: string;
+    lastName?: string;
+  }>({});
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const newErrors: typeof errors = {};
+
+    if (!formData.email.trim()) {
+      newErrors.email = "Email is required";
+    }
+    if (!formData.firstName.trim()) {
+      newErrors.firstName = "First name is required";
+    }
+    if (!formData.lastName.trim()) {
+      newErrors.lastName = "Last name is required";
+    }
+
+    if (Object.keys(newErrors).length > 0) {
+      setErrors(newErrors);
+      return;
+    }
+
     onSubmit(formData);
+    resetForm();
   };
 
   const resetForm = () => {
@@ -666,12 +699,17 @@ function AddUserDialog({
       phone: "",
       notes: "",
     });
+    setErrors({});
+  };
+
+  const closeAddUserDialog = () => {
+    resetForm();
+    onOpenChange(false);
   };
 
   return (
     <Dialog open={open} onOpenChange={(isOpen) => {
-      onOpenChange(isOpen);
-      if (!isOpen) resetForm();
+      if (!isOpen) closeAddUserDialog();
     }}>
       <DialogContent className="sm:max-w-[500px]">
         <DialogHeader>
@@ -680,7 +718,7 @@ function AddUserDialog({
             Create a new user account. They will be able to sign in using their email.
           </DialogDescription>
         </DialogHeader>
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} noValidate>
           <div className="grid gap-4 py-4">
             <div className="grid gap-2">
               <Label htmlFor="email">Email *</Label>
@@ -689,10 +727,15 @@ function AddUserDialog({
                 type="email"
                 placeholder="user@example.com"
                 value={formData.email}
-                onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                required
+                onChange={(e) => {
+                  setFormData({ ...formData, email: e.target.value });
+                  if (errors.email) setErrors({ ...errors, email: undefined });
+                }}
                 data-testid="input-add-email"
               />
+              {errors.email && (
+                <p className="mt-1 text-xs text-red-500">{errors.email}</p>
+              )}
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
@@ -701,9 +744,15 @@ function AddUserDialog({
                   id="firstName"
                   placeholder="John"
                   value={formData.firstName}
-                  onChange={(e) => setFormData({ ...formData, firstName: e.target.value })}
+                  onChange={(e) => {
+                    setFormData({ ...formData, firstName: e.target.value });
+                    if (errors.firstName) setErrors({ ...errors, firstName: undefined });
+                  }}
                   data-testid="input-add-firstname"
                 />
+                {errors.firstName && (
+                  <p className="mt-1 text-xs text-red-500">{errors.firstName}</p>
+                )}
               </div>
               <div className="grid gap-2">
                 <Label htmlFor="lastName">Last Name</Label>
@@ -711,22 +760,28 @@ function AddUserDialog({
                   id="lastName"
                   placeholder="Doe"
                   value={formData.lastName}
-                  onChange={(e) => setFormData({ ...formData, lastName: e.target.value })}
+                  onChange={(e) => {
+                    setFormData({ ...formData, lastName: e.target.value });
+                    if (errors.lastName) setErrors({ ...errors, lastName: undefined });
+                  }}
                   data-testid="input-add-lastname"
                 />
+                {errors.lastName && (
+                  <p className="mt-1 text-xs text-red-500">{errors.lastName}</p>
+                )}
               </div>
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
                 <Label htmlFor="role">Role</Label>
                 <Select value={formData.role} onValueChange={(role) => setFormData({ ...formData, role })}>
-                  <SelectTrigger data-testid="select-add-role">
+                  <SelectTrigger className="cursor-pointer" data-testid="select-add-role">
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="Admin">Admin</SelectItem>
-                    <SelectItem value="Analyst">Analyst</SelectItem>
-                    <SelectItem value="Viewer">Viewer</SelectItem>
+                  <SelectContent className="cursor-pointer">
+                    <SelectItem className="cursor-pointer" value="Admin">Admin</SelectItem>
+                    <SelectItem className="cursor-pointer" value="Analyst">Analyst</SelectItem>
+                    <SelectItem className="cursor-pointer" value="Viewer">Viewer</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -763,10 +818,10 @@ function AddUserDialog({
             </div>
           </div>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)} data-testid="button-cancel-add">
+            <Button type="button" className="cursor-pointer" variant="outline" onClick={() => closeAddUserDialog()} data-testid="button-cancel-add">
               Cancel
             </Button>
-            <Button type="submit" disabled={isLoading} data-testid="button-submit-add">
+            <Button type="submit" className="cursor-pointer" disabled={isLoading} data-testid="button-submit-add">
               {isLoading ? "Creating..." : "Create User"}
             </Button>
           </DialogFooter>
@@ -801,6 +856,11 @@ function EditUserDialog({
     notes: "",
   });
 
+  const [errors, setErrors] = useState<{
+    firstName?: string;
+    lastName?: string;
+  }>({});
+
   // Update form when user changes
   useEffect(() => {
     if (user && open) {
@@ -812,12 +872,40 @@ function EditUserDialog({
         phone: user.phone || "",
         notes: user.notes || "",
       });
+      setErrors({});
     }
   }, [user, open]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const newErrors: typeof errors = {};
+
+    if (!formData.firstName.trim()) {
+      newErrors.firstName = "First name is required";
+    }
+    if (!formData.lastName.trim()) {
+      newErrors.lastName = "Last name is required";
+    }
+
+    if (Object.keys(newErrors).length > 0) {
+      setErrors(newErrors);
+      return;
+    }
+
     onSubmit(formData);
+  };
+
+  const closeEditUserDialog = () => {
+    onOpenChange(false);
+    setErrors({});
+    setFormData({
+      firstName: "",
+      lastName: "",
+      role: "Viewer",
+      department: "",
+      phone: "",
+      notes: "",
+    });
   };
 
   return (
@@ -829,7 +917,7 @@ function EditUserDialog({
             Update user information for {user?.email}
           </DialogDescription>
         </DialogHeader>
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} noValidate>
           <div className="grid gap-4 py-4">
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
@@ -837,31 +925,43 @@ function EditUserDialog({
                 <Input
                   id="edit-firstName"
                   value={formData.firstName}
-                  onChange={(e) => setFormData({ ...formData, firstName: e.target.value })}
+                  onChange={(e) => {
+                    setFormData({ ...formData, firstName: e.target.value });
+                    if (errors.firstName) setErrors({ ...errors, firstName: undefined });
+                  }}
                   data-testid="input-edit-firstname"
                 />
+                {errors.firstName && (
+                  <p className="mt-1 text-xs text-red-500">{errors.firstName}</p>
+                )}
               </div>
               <div className="grid gap-2">
                 <Label htmlFor="edit-lastName">Last Name</Label>
                 <Input
                   id="edit-lastName"
                   value={formData.lastName}
-                  onChange={(e) => setFormData({ ...formData, lastName: e.target.value })}
+                  onChange={(e) => {
+                    setFormData({ ...formData, lastName: e.target.value });
+                    if (errors.lastName) setErrors({ ...errors, lastName: undefined });
+                  }}
                   data-testid="input-edit-lastname"
                 />
+                {errors.lastName && (
+                  <p className="mt-1 text-xs text-red-500">{errors.lastName}</p>
+                )}
               </div>
             </div>
             {isAdmin && (
               <div className="grid gap-2">
                 <Label htmlFor="edit-role">Role</Label>
                 <Select value={formData.role} onValueChange={(role) => setFormData({ ...formData, role })}>
-                  <SelectTrigger data-testid="select-edit-role">
+                  <SelectTrigger className="cursor-pointer" data-testid="select-edit-role">
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="Admin">Admin</SelectItem>
-                    <SelectItem value="Analyst">Analyst</SelectItem>
-                    <SelectItem value="Viewer">Viewer</SelectItem>
+                  <SelectContent className="cursor-pointer">
+                    <SelectItem className="cursor-pointer" value="Admin">Admin</SelectItem>
+                    <SelectItem className="cursor-pointer" value="Analyst">Analyst</SelectItem>
+                    <SelectItem className="cursor-pointer" value="Viewer">Viewer</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -897,10 +997,10 @@ function EditUserDialog({
             </div>
           </div>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)} data-testid="button-cancel-edit">
+            <Button type="button" className="cursor-pointer" variant="outline" onClick={() => closeEditUserDialog()} data-testid="button-cancel-edit">
               Cancel
             </Button>
-            <Button type="submit" disabled={isLoading} data-testid="button-submit-edit">
+            <Button type="submit" disabled={isLoading} data-testid="button-submit-edit" className="cursor-pointer">
               {isLoading ? "Saving..." : "Save Changes"}
             </Button>
           </DialogFooter>

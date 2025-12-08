@@ -18,11 +18,35 @@ export default function Login() {
     email: "",
     password: "",
   });
+  const [errors, setErrors] = useState<{
+    email?: string;
+    password?: string;
+  }>({});
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    console.log("LOGIN: handleSubmit called");
-    console.log("LOGIN: Form data:", formData);
+
+    const newErrors: typeof errors = {};
+
+    if (!formData.email.trim()) {
+      newErrors.email = "Email is required";
+    } else {
+      // Basic email format check
+      // const emailPattern = /^\S+@\S+\.\S+$/;
+      // if (!emailPattern.test(formData.email.trim())) {
+      //   newErrors.email = "Please enter a valid email address";
+      // }
+    }
+
+    if (!formData.password.trim()) {
+      newErrors.password = "Password is required";
+    }
+
+    if (Object.keys(newErrors).length > 0) {
+      setErrors(newErrors);
+      return;
+    }
+
     setIsLoading(true);
 
     try {
@@ -80,7 +104,7 @@ export default function Login() {
             <CardDescription>Enter your credentials to access your account</CardDescription>
           </CardHeader>
           <CardContent>
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <form onSubmit={handleSubmit} noValidate className="space-y-4">
               <div className="space-y-2">
                 <Label htmlFor="email">Email</Label>
                 <Input
@@ -88,11 +112,16 @@ export default function Login() {
                   type="text"
                   placeholder="you@example.com"
                   value={formData.email}
-                  onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                  required
+                  onChange={(e) => {
+                    setFormData({ ...formData, email: e.target.value });
+                    if (errors.email) setErrors({ ...errors, email: undefined });
+                  }}
                   disabled={isLoading}
                   data-testid="input-email"
                 />
+                {errors.email && (
+                  <p className="mt-1 text-xs text-red-500">{errors.email}</p>
+                )}
               </div>
               <div className="space-y-2">
                 <Label htmlFor="password">Password</Label>
@@ -102,8 +131,10 @@ export default function Login() {
                     type={showPassword ? "text" : "password"}
                     placeholder="Enter your password"
                     value={formData.password}
-                    onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                    required
+                    onChange={(e) => {
+                      setFormData({ ...formData, password: e.target.value });
+                      if (errors.password) setErrors({ ...errors, password: undefined });
+                    }}
                     disabled={isLoading}
                     data-testid="input-password"
                   />
@@ -111,7 +142,7 @@ export default function Login() {
                     type="button"
                     variant="ghost"
                     size="icon"
-                    className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
+                    className="absolute right-0 top-0 h-full px-3 hover:bg-transparent cursor-pointer"
                     onClick={() => setShowPassword(!showPassword)}
                     data-testid="button-toggle-password"
                   >
@@ -122,12 +153,15 @@ export default function Login() {
                     )}
                   </Button>
                 </div>
+                {errors.password && (
+                  <p className="mt-1 text-xs text-red-500">{errors.password}</p>
+                )}
               </div>
               <div className="flex items-center justify-end">
                 <Button
                   type="button"
                   variant="link"
-                  className="px-0 text-sm"
+                  className="px-0 text-sm cursor-pointer"
                   onClick={() => setLocation("/forgot-password")}
                   data-testid="link-forgot-password"
                 >
@@ -136,7 +170,7 @@ export default function Login() {
               </div>
               <Button
                 type="submit"
-                className="w-full"
+                className="w-full cursor-pointer"
                 disabled={isLoading}
                 data-testid="button-submit"
               >
@@ -157,7 +191,7 @@ export default function Login() {
           Don't have an account?{" "}
           <Button
             variant="link"
-            className="px-1 text-sm"
+            className="px-1 text-sm cursor-pointer"
             onClick={() => setLocation("/register")}
             data-testid="link-register"
           >
