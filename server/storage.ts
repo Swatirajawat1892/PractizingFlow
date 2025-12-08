@@ -424,6 +424,8 @@ export class DatabaseStorage implements IStorage {
         lastName,
         role: "Viewer",
         isActive: true,
+        isApproved: false, // Default to false for new registrations
+        mustChangePassword: false,
         isLocked: false,
       })
       .returning();
@@ -445,6 +447,7 @@ export class DatabaseStorage implements IStorage {
       .update(users)
       .set({
         passwordHash,
+        mustChangePassword: false, // Clear the requirement
         updatedAt: new Date(),
       })
       .where(eq(users.id, userId))

@@ -1,0 +1,28 @@
+START
+[Test] Logging in as Admin
+PAGE LOG: [vite] connecting...
+PAGE LOG: [vite] connected.
+PAGE LOG: %cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold
+PAGE LOG: Failed to load resource: the server responded with a status of 401 (Unauthorized)
+!!!!!!!!!!!!!!!! TEST FAILED !!!!!!!!!!!!!!!!
+Error: [2mexpect([22m[31mpage[39m[2m).not.[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected pattern: not [32m/\/login$/[39m
+Received string: [31m"http://localhost:5000[7m/login[27m"[39m
+Timeout: 5000ms
+
+Call log:
+[2m  - Expect "not toHaveURL" with timeout 5000ms[22m
+[2m    9 × unexpected value "http://localhost:5000/login"[22m
+
+Current URL: http://localhost:5000/login
+Page Text:
+DenialFlow
+Sign In
+Enter your credentials to access your account
+Email
+Password
+Forgot password?
+Sign In
+
+Don't have an account? Contact your administrator

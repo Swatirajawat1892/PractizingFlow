@@ -1,5 +1,5 @@
 {
-  "id": "8a83a257-6ab8-402c-862f-a3f9cc978dea",
+  "id": "76fde4a9-87fc-44da-ac29-51fa64ace3e9",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -684,7 +684,7 @@
       "columns": {
         "id": {
           "name": "id",
-          "type": "integer",
+          "type": "bigint",
           "primaryKey": true,
           "notNull": true,
           "identity": {
@@ -694,7 +694,7 @@
             "increment": "1",
             "startWith": "1",
             "minValue": "1",
-            "maxValue": "2147483647",
+            "maxValue": "9223372036854775807",
             "cache": "1",
             "cycle": false
           }
@@ -795,14 +795,14 @@
           "primaryKey": false,
           "notNull": false
         },
-        "performing_provider_id": {
-          "name": "performing_provider_id",
+        "perforing_provider_id": {
+          "name": "perforing_provider_id",
           "type": "integer",
           "primaryKey": false,
           "notNull": false
         },
-        "performing_provider_name": {
-          "name": "performing_provider_name",
+        "perforing_provider_name": {
+          "name": "perforing_provider_name",
           "type": "varchar(200)",
           "primaryKey": false,
           "notNull": false
@@ -1041,14 +1041,14 @@
           "primaryKey": false,
           "notNull": false
         },
-        "ordering_provider_id": {
-          "name": "ordering_provider_id",
+        "orderring_provider_id": {
+          "name": "orderring_provider_id",
           "type": "integer",
           "primaryKey": false,
           "notNull": false
         },
-        "ordering_provider_name": {
-          "name": "ordering_provider_name",
+        "orderring_provider_name": {
+          "name": "orderring_provider_name",
           "type": "varchar(200)",
           "primaryKey": false,
           "notNull": false
@@ -1329,20 +1329,20 @@
           "primaryKey": false,
           "notNull": false
         },
-        "ordering_qualification": {
-          "name": "ordering_qualification",
+        "orderring_qualification": {
+          "name": "orderring_qualification",
           "type": "varchar(200)",
           "primaryKey": false,
           "notNull": false
         },
-        "ref_doctor_id": {
-          "name": "ref_doctor_id",
+        "ref_dcotor_id": {
+          "name": "ref_dcotor_id",
           "type": "integer",
           "primaryKey": false,
           "notNull": false
         },
-        "ref_doctor_name": {
-          "name": "ref_doctor_name",
+        "ref_dcotor_name": {
+          "name": "ref_dcotor_name",
           "type": "varchar(100)",
           "primaryKey": false,
           "notNull": false
@@ -2133,6 +2133,20 @@
           "primaryKey": false,
           "notNull": false,
           "default": true
+        },
+        "is_approved": {
+          "name": "is_approved",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": false,
+          "default": false
+        },
+        "must_change_password": {
+          "name": "must_change_password",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": false,
+          "default": false
         },
         "is_locked": {
           "name": "is_locked",

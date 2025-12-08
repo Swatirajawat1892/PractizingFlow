@@ -15,39 +15,30 @@ if (!process.env.DATABASE_URL) {
   console.log("Using PGlite database (in-memory)");
   const client = new PGlite();
   // Execute migration
-  const migrationPath = path.join(process.cwd(), "migrations", "0000_lively_harpoon.sql");
+  const migrationPath = path.join(process.cwd(), "migrations", "0000_nasty_starbolt.sql");
   try {
     const migrationSql = fs.readFileSync(migrationPath, "utf-8");
     // Split by statement-breakpoint if needed, but client.exec handles multiple statements?
     // PGlite.exec() supports multiple statements.
     // However, the migration file uses `--> statement-breakpoint` separator which might not be valid SQL syntax if passed directly without split.
     // Drizzle Kit uses that marker.
+    // Split by statement-breakpoint if needed
     const statements = migrationSql.split("--> statement-breakpoint");
 
-    // We need to wait for the client to be ready or just await the execs?
-    // PGlite instantiation is sync but operations are async usually, or sync?
-    // Constructor returns usage-ready instance but we should probably await `waitReady` if it existed. 
-    // Actually PGlite operations are async.
+    await client.waitReady;
 
-    (async () => {
-      await client.waitReady;
-      for (const statement of statements) {
-        if (statement.trim()) {
-          // Replace gen_random_uuid() if it fails?
-          // PGlite should have it. check extensions.
-          // Actually, let's just run it.
-          try {
-            await client.exec(statement);
-          } catch (e) {
-            console.error("Migration statement failed:", e);
-            console.error(statement);
-          }
+    for (const statement of statements) {
+      if (statement.trim()) {
+        try {
+          await client.exec(statement);
+        } catch (e) {
+          console.error("Migration statement failed:", e);
+          console.error(statement);
         }
       }
-      console.log("Migration applied to PGlite");
+    }
+    console.log("Migration applied to PGlite");
 
-      // Seed data? The app might need a user.
-    })();
 
   } catch (e) {
     console.error("Failed to read or apply migration:", e);

@@ -37,7 +37,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const user = await storage.createUserWithPassword(email, password, firstName, lastName);
-      res.status(201).json({ message: "Registration successful", user: { id: user.id, email: user.email } });
+      res.status(201).json({ message: "Registration successful. Please wait for admin approval.", user: { id: user.id, email: user.email } });
     } catch (error) {
       console.error("Error registering user:", error);
       res.status(500).json({ message: "Failed to register user" });
@@ -406,6 +406,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error("Error activating user:", error);
       res.status(500).json({ message: "Failed to activate user" });
+    }
+  });
+
+  // Approve user (admin only)
+  app.post('/api/users/:id/approve', isAuthenticated, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const currentUserId = req.user.id;
+      const currentUser = await storage.getUser(currentUserId);
+
+      if (currentUser?.role !== 'Admin') {
+        return res.status(403).json({ message: "Only admins can approve users" });
+      }
+
+      const user = await storage.updateUser(id, { isApproved: true });
+      if (!user) {
+        return res.status(404).json({ message: "User not found" });
+      }
+
+      res.json(user);
+    } catch (error) {
+      console.error("Error approving user:", error);
+      res.status(500).json({ message: "Failed to approve user" });
     }
   });
 

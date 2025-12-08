@@ -1,0 +1,268 @@
+Error: [2mexpect([22m[31mpage[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected: [32m"http://localhost:5000/"[39m
+Received: [31m"http://localhost:5000/[7mlogin[27m"[39m
+Timeout:  5000ms
+
+Call log:
+[2m  - Expect "toHaveURL" with timeout 5000ms[22m
+[2m    3 × unexpected value "http://localhost:5000/register"[22m
+[2m    6 × unexpected value "http://localhost:5000/login"[22m
+
+Error: page.click: Test timeout of 30000ms exceeded.
+Call log:
+[2m  - waiting for locator('a[href="/denial-rules"]')[22m
+
+Error: page.click: Target page, context or browser has been closed
+Call log:
+[2m  - waiting for locator('a[href="/denial-rules"]')[22m
+
+Error: [2mexpect([22m[31mpage[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected: [32m"http://localhost:5000/"[39m
+Received: [31m"http://localhost:5000/[7mregister[27m"[39m
+
+Call log:
+[2m  - Expect "toHaveURL" with timeout 5000ms[22m
+[2m    3 × unexpected value "http://localhost:5000/register"[22m
+
+Error: [2mexpect([22m[31mpage[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected: [32m"http://localhost:5000/"[39m
+Received: [31m"http://localhost:5000/[7mlogin[27m"[39m
+Timeout:  10000ms
+
+Call log:
+[2m  - Expect "toHaveURL" with timeout 10000ms[22m
+[2m    13 × unexpected value "http://localhost:5000/login"[22m
+
+Error: [2mexpect([22m[31mpage[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected: [32m"http://localhost:5000/"[39m
+Received: [31m"http://localhost:5000/[7mlogin[27m"[39m
+Timeout:  10000ms
+
+Call log:
+[2m  - Expect "toHaveURL" with timeout 10000ms[22m
+[2m    13 × unexpected value "http://localhost:5000/login"[22m
+
+Error: [2mexpect([22m[31mpage[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected: [32m"http://localhost:5000/"[39m
+Received: [31m"http://localhost:5000/[7mlogin[27m"[39m
+
+Call log:
+[2m  - Expect "toHaveURL" with timeout 10000ms[22m
+[2m    7 × unexpected value "http://localhost:5000/login"[22m
+
+Error: [2mexpect([22m[31mpage[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected: [32m"http://localhost:5000/"[39m
+Received: [31m"http://localhost:5000/[7mlogin[27m"[39m
+Timeout:  10000ms
+
+Call log:
+[2m  - Expect "toHaveURL" with timeout 10000ms[22m
+[2m    13 × unexpected value "http://localhost:5000/login"[22m
+
+Error: [2mexpect([22m[31mpage[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected: [32m"http://localhost:5000/"[39m
+Received: [31m"http://localhost:5000/[7mlogin[27m"[39m
+Timeout:  10000ms
+
+Call log:
+[2m  - Expect "toHaveURL" with timeout 10000ms[22m
+[2m    14 × unexpected value "http://localhost:5000/login"[22m
+
+Error: [2mexpect([22m[31mpage[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected: [32m"http://localhost:5000/"[39m
+Received: [31m"http://localhost:5000/[7mlogin[27m"[39m
+Timeout:  10000ms
+
+Call log:
+[2m  - Expect "toHaveURL" with timeout 10000ms[22m
+[2m    14 × unexpected value "http://localhost:5000/login"[22m
+
+Error: [2mexpect([22m[31mpage[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected: [32m"http://localhost:5000/"[39m
+Received: [31m"http://localhost:5000/[7mlogin[27m"[39m
+Timeout:  10000ms
+
+Call log:
+[2m  - Expect "toHaveURL" with timeout 10000ms[22m
+[2m    14 × unexpected value "http://localhost:5000/login"[22m
+
+Error: [2mexpect([22m[31mpage[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected: [32m"http://localhost:5000/"[39m
+Received: [31m"http://localhost:5000/[7mlogin[27m"[39m
+Timeout:  15000ms
+
+Call log:
+[2m  - Expect "toHaveURL" with timeout 15000ms[22m
+[2m    18 × unexpected value "http://localhost:5000/login"[22m
+
+Error: [2mexpect([22m[31mpage[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected: [32m"http://localhost:5000/"[39m
+Received: [31m"http://localhost:5000/[7mlogin[27m"[39m
+Timeout:  15000ms
+
+Call log:
+[2m  - Expect "toHaveURL" with timeout 15000ms[22m
+[2m    18 × unexpected value "http://localhost:5000/login"[22m
+
+Error: [2mexpect([22m[31mpage[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected: [32m"http://localhost:5000/"[39m
+Received: [31m"http://localhost:5000/[7mlogin[27m"[39m
+Timeout:  15000ms
+
+Call log:
+[2m  - Expect "toHaveURL" with timeout 15000ms[22m
+[2m    18 × unexpected value "http://localhost:5000/login"[22m
+
+Error: [2mexpect([22m[31mpage[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected: [32m"http://localhost:5000/"[39m
+Received: [31m"http://localhost:5000/[7mlogin[27m"[39m
+Timeout:  15000ms
+
+Call log:
+[2m  - Expect "toHaveURL" with timeout 15000ms[22m
+[2m    18 × unexpected value "http://localhost:5000/login"[22m
+
+ReferenceError: require is not defined
+ReferenceError: require is not defined
+Error: [2mexpect([22m[31mpage[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected: [32m"http://localhost:5000/"[39m
+Received: [31m"http://localhost:5000/[7mlogin[27m"[39m
+Timeout:  5000ms
+
+Call log:
+[2m  - Expect "toHaveURL" with timeout 5000ms[22m
+[2m    9 × unexpected value "http://localhost:5000/login"[22m
+
+Error: [2mexpect([22m[31mpage[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected: [32m"http://localhost:5000/"[39m
+Received: [31m"http://localhost:5000/[7mlogin[27m"[39m
+Timeout:  5000ms
+
+Call log:
+[2m  - Expect "toHaveURL" with timeout 5000ms[22m
+[2m    9 × unexpected value "http://localhost:5000/login"[22m
+
+Error: [2mexpect([22m[31mpage[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected: [32m"http://localhost:5000/"[39m
+Received: [31m"http://localhost:5000/[7mlogin[27m"[39m
+Timeout:  5000ms
+
+Call log:
+[2m  - Expect "toHaveURL" with timeout 5000ms[22m
+[2m    9 × unexpected value "http://localhost:5000/login"[22m
+
+Error: [2mexpect([22m[31mpage[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected: [32m"http://localhost:5000/"[39m
+Received: [31m"http://localhost:5000/[7mlogin[27m"[39m
+Timeout:  5000ms
+
+Call log:
+[2m  - Expect "toHaveURL" with timeout 5000ms[22m
+[2m    9 × unexpected value "http://localhost:5000/login"[22m
+
+Error: [2mexpect([22m[31mpage[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected: [32m"http://localhost:5000/"[39m
+Received: [31m"http://localhost:5000/[7mlogin[27m"[39m
+Timeout:  5000ms
+
+Call log:
+[2m  - Expect "toHaveURL" with timeout 5000ms[22m
+[2m    9 × unexpected value "http://localhost:5000/login"[22m
+
+Error: [2mexpect([22m[31mpage[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected: [32m"http://localhost:5000/"[39m
+Received: [31m"http://localhost:5000/[7mlogin[27m"[39m
+Timeout:  5000ms
+
+Call log:
+[2m  - Expect "toHaveURL" with timeout 5000ms[22m
+[2m    9 × unexpected value "http://localhost:5000/login"[22m
+
+Error: [2mexpect([22m[31mpage[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected: [32m"http://localhost:5000/"[39m
+Received: [31m"http://localhost:5000/[7mlogin[27m"[39m
+Timeout:  5000ms
+
+Call log:
+[2m  - Expect "toHaveURL" with timeout 5000ms[22m
+[2m    9 × unexpected value "http://localhost:5000/login"[22m
+
+Error: [2mexpect([22m[31mpage[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected: [32m"http://localhost:5000/"[39m
+Received: [31m"http://localhost:5000/[7mlogin[27m"[39m
+Timeout:  5000ms
+
+Call log:
+[2m  - Expect "toHaveURL" with timeout 5000ms[22m
+[2m    9 × unexpected value "http://localhost:5000/login"[22m
+
+Error: [2mexpect([22m[31mpage[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected: [32m"http://localhost:5000/"[39m
+Received: [31m"http://localhost:5000/[7mlogin[27m"[39m
+Timeout:  5000ms
+
+Call log:
+[2m  - Expect "toHaveURL" with timeout 5000ms[22m
+[2m    9 × unexpected value "http://localhost:5000/login"[22m
+
+Error: [2mexpect([22m[31mpage[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected: [32m"http://localhost:5000/"[39m
+Received: [31m"http://localhost:5000/[7mlogin[27m"[39m
+Timeout:  5000ms
+
+Call log:
+[2m  - Expect "toHaveURL" with timeout 5000ms[22m
+[2m    9 × unexpected value "http://localhost:5000/login"[22m
+
+Error: page.waitForTimeout: Test timeout of 30000ms exceeded.
+Error: page.waitForTimeout: Test timeout of 30000ms exceeded.
+Error: page.waitForTimeout: Test timeout of 30000ms exceeded.
+Error: page.waitForTimeout: Test timeout of 30000ms exceeded.
+Error: page.waitForTimeout: Test timeout of 30000ms exceeded.
+Error: page.waitForTimeout: Test timeout of 30000ms exceeded.
+Error: page.waitForTimeout: Test timeout of 30000ms exceeded.
+Error: page.waitForTimeout: Test timeout of 30000ms exceeded.
+Error: page.waitForTimeout: Test timeout of 30000ms exceeded.
+Error: [2mexpect([22m[31mpage[39m[2m).not.[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected pattern: not [32m/\/login$/[39m
+Received string: [31m"http://localhost:5000[7m/login[27m"[39m
+Timeout: 5000ms
+
+Call log:
+[2m  - Expect "not toHaveURL" with timeout 5000ms[22m
+[2m    9 × unexpected value "http://localhost:5000/login"[22m
+
+Error: [2mexpect([22m[31mpage[39m[2m).not.[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m failed
+
+Expected pattern: not [32m/\/login$/[39m
+Received string: [31m"http://localhost:5000[7m/login[27m"[39m
+Timeout: 5000ms
+
+Call log:
+[2m  - Expect "not toHaveURL" with timeout 5000ms[22m
+[2m    9 × unexpected value "http://localhost:5000/login"[22m
+

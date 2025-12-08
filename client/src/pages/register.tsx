@@ -49,27 +49,11 @@ export default function Register() {
 
             toast({
                 title: "Registration Successful",
-                description: "Signing you in...",
+                description: "Please wait for admin approval before logging in.",
             });
 
-            // Auto-login
-            const loginResponse = await fetch("/api/auth/login", {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                },
-                body: JSON.stringify({
-                    email: formData.email,
-                    password: formData.password,
-                }),
-            });
+            setLocation("/login");
 
-            if (loginResponse.ok) {
-                await refetch();
-                setLocation("/");
-            } else {
-                setLocation("/login");
-            }
         } catch (error) {
             toast({
                 title: "Error",

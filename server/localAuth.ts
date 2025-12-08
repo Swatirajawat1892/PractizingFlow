@@ -18,6 +18,8 @@ declare global {
       lastName: string | null;
       role: string | null;
       isActive: boolean | null;
+      isApproved: boolean | null;
+      mustChangePassword: boolean | null;
       isLocked: boolean | null;
     }
   }
@@ -88,6 +90,10 @@ export async function setupAuth(app: Express) {
             return done(null, false, { message: "Account is deactivated" });
           }
 
+          if (user.isApproved === false) {
+            return done(null, false, { message: "Account pending approval. Please contact administrator." });
+          }
+
           if (user.isLocked) {
             return done(null, false, { message: "Account is locked" });
           }
@@ -102,6 +108,8 @@ export async function setupAuth(app: Express) {
             lastName: user.lastName,
             role: user.role,
             isActive: user.isActive,
+            isApproved: user.isApproved,
+            mustChangePassword: user.mustChangePassword,
             isLocked: user.isLocked,
           });
         } catch (error) {
@@ -128,6 +136,8 @@ export async function setupAuth(app: Express) {
         lastName: user.lastName,
         role: user.role,
         isActive: user.isActive,
+        isApproved: user.isApproved,
+        mustChangePassword: user.mustChangePassword,
         isLocked: user.isLocked,
       });
     } catch (error) {

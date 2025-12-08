@@ -19,11 +19,12 @@ import ResetPassword from "@/pages/reset-password";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { useAuth } from "@/hooks/useAuth";
 import Register from "@/pages/register";
+import ForceChangePassword from "@/pages/force-change-password";
 
 const PUBLIC_ROUTES = ["/login", "/forgot-password", "/reset-password", "/register"];
 
 function Router() {
-  const { isAuthenticated, isLoading } = useAuth();
+  const { isAuthenticated, isLoading, user } = useAuth();
   const [location] = useLocation();
 
   const isPublicRoute = PUBLIC_ROUTES.some(route => location.startsWith(route));
@@ -52,6 +53,10 @@ function Router() {
 
   if (!isAuthenticated) {
     return <Login />;
+  }
+
+  if (user?.mustChangePassword) {
+    return <ForceChangePassword />;
   }
 
   return (

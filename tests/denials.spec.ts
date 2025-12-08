@@ -1,6 +1,6 @@
-
 import { test, expect } from '@playwright/test';
 import fs from 'fs';
+import { loginAsAdmin } from './utils';
 
 function log(msg: string) {
     console.log(msg);
@@ -14,14 +14,8 @@ test.describe('Denials Workbench Feature', () => {
 
     test('Denials Workbench & Filtering', async ({ page }) => {
         try {
-            // Register
-            await page.goto('/register');
-            await page.fill('input#firstName', 'Denial');
-            await page.fill('input#lastName', 'Tester');
-            await page.fill('input#email', email);
-            await page.fill('input#password', password);
-            await page.click('button[type="submit"]');
-            await expect(page).toHaveURL('/');
+            // Login
+            await loginAsAdmin(page);
 
             // Navigate to Denials Workbench
             await page.click('a[href="/denials"]');
@@ -50,13 +44,8 @@ test.describe('Denials Workbench Feature', () => {
 
     test('Denial Rules Configuration', async ({ page }) => {
         try {
-            const emailRules = `rules_${Date.now()}@example.com`;
-            await page.goto('/register');
-            await page.fill('input#firstName', 'Rules');
-            await page.fill('input#lastName', 'Tester');
-            await page.fill('input#email', emailRules);
-            await page.fill('input#password', password);
-            await page.click('button[type="submit"]');
+            // Login
+            await loginAsAdmin(page);
 
             // Navigate to Denial Rules
             await page.click('a[href="/denial-rules"]');

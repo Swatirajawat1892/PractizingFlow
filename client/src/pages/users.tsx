@@ -197,6 +197,20 @@ export default function UsersPage() {
     },
   });
 
+  const approveUserMutation = useMutation({
+    mutationFn: async (id: string) => {
+      const res = await apiRequest("POST", `/api/users/${id}/approve`);
+      return res.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/users"] });
+      toast({ title: "User approved successfully" });
+    },
+    onError: (error: Error) => {
+      toast({ title: "Failed to approve user", description: error.message, variant: "destructive" });
+    },
+  });
+
   const deactivateUserMutation = useMutation({
     mutationFn: async (id: string) => {
       const res = await apiRequest("POST", `/api/users/${id}/deactivate`);
@@ -238,7 +252,8 @@ export default function UsersPage() {
 
     const matchesStatus =
       statusFilter === "all" ||
-      (statusFilter === "active" && user.isActive !== false && !user.isLocked) ||
+      (statusFilter === "active" && user.isActive !== false && !user.isLocked && user.isApproved !== false) ||
+      (statusFilter === "pending" && user.isApproved === false) ||
       (statusFilter === "inactive" && user.isActive === false) ||
       (statusFilter === "locked" && user.isLocked === true);
 
@@ -260,6 +275,9 @@ export default function UsersPage() {
     if (user.isLocked) {
       return <Badge variant="destructive" className="gap-1"><Lock className="h-3 w-3" /> Locked</Badge>;
     }
+    if (user.isApproved === false) {
+      return <Badge className="gap-1 bg-yellow-500 hover:bg-yellow-600"><Shield className="h-3 w-3" /> Pending</Badge>;
+    }
     if (user.isActive === false) {
       return <Badge variant="secondary" className="gap-1"><UserX className="h-3 w-3" /> Inactive</Badge>;
     }
@@ -279,7 +297,7 @@ export default function UsersPage() {
 
   // Stats
   const totalUsers = users.length;
-  const activeUsers = users.filter(u => u.isActive !== false && !u.isLocked).length;
+  const activeUsers = users.filter(u => u.isActive !== false && !u.isLocked && u.isApproved !== false).length;
   const lockedUsers = users.filter(u => u.isLocked).length;
   const adminUsers = users.filter(u => u.role === 'Admin').length;
 
@@ -374,6 +392,7 @@ export default function UsersPage() {
                 <SelectContent>
                   <SelectItem value="all">All Status</SelectItem>
                   <SelectItem value="active">Active</SelectItem>
+                  <SelectItem value="pending">Pending Approval</SelectItem>
                   <SelectItem value="inactive">Inactive</SelectItem>
                   <SelectItem value="locked">Locked</SelectItem>
                 </SelectContent>
@@ -484,6 +503,15 @@ export default function UsersPage() {
                           {isAdmin && user.id !== currentUser?.id && (
                             <>
                               <DropdownMenuSeparator />
+                              {user.isApproved === false && (
+                                <DropdownMenuItem
+                                  onClick={() => approveUserMutation.mutate(user.id)}
+                                  data-testid={`action-approve-${user.id}`}
+                                >
+                                  <UserCheck className="mr-2 h-4 w-4" />
+                                  Approve User
+                                </DropdownMenuItem>
+                              )}
                               {user.isLocked ? (
                                 <DropdownMenuItem
                                   onClick={() => unlockUserMutation.mutate(user.id)}
@@ -838,23 +866,25 @@ function EditUserDialog({
                 </Select>
               </div>
             )}
-            <div className="grid gap-2">
-              <Label htmlFor="edit-department">Department</Label>
-              <Input
-                id="edit-department"
-                value={formData.department}
-                onChange={(e) => setFormData({ ...formData, department: e.target.value })}
-                data-testid="input-edit-department"
-              />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="edit-phone">Phone</Label>
-              <Input
-                id="edit-phone"
-                value={formData.phone}
-                onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                data-testid="input-edit-phone"
-              />
+            <div className="grid grid-cols-2 gap-4">
+              <div className="grid gap-2">
+                <Label htmlFor="edit-department">Department</Label>
+                <Input
+                  id="edit-department"
+                  value={formData.department}
+                  onChange={(e) => setFormData({ ...formData, department: e.target.value })}
+                  data-testid="input-edit-department"
+                />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="edit-phone">Phone</Label>
+                <Input
+                  id="edit-phone"
+                  value={formData.phone}
+                  onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+                  data-testid="input-edit-phone"
+                />
+              </div>
             </div>
             <div className="grid gap-2">
               <Label htmlFor="edit-notes">Notes</Label>
@@ -892,94 +922,62 @@ function ViewUserDialog({
 }) {
   if (!user) return null;
 
-  const getUserName = () => {
-    const name = [user.firstName, user.lastName].filter(Boolean).join(" ");
-    return name || user.email || "User";
-  };
-
-  const getUserInitials = () => {
-    const first = user.firstName?.[0] || "";
-    const last = user.lastName?.[0] || "";
-    return (first + last).toUpperCase() || user.email?.[0]?.toUpperCase() || "U";
-  };
-
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[500px]">
         <DialogHeader>
           <DialogTitle>User Details</DialogTitle>
         </DialogHeader>
-        <div className="space-y-6">
+        <div className="grid gap-4 py-4">
           <div className="flex items-center gap-4">
             <Avatar className="h-16 w-16">
               <AvatarImage src={user.profileImageUrl || undefined} />
-              <AvatarFallback className="text-lg">{getUserInitials()}</AvatarFallback>
+              <AvatarFallback className="text-lg">
+                {(user.firstName?.[0] || "") + (user.lastName?.[0] || "") || "U"}
+              </AvatarFallback>
             </Avatar>
             <div>
-              <h3 className="text-lg font-semibold">{getUserName()}</h3>
-              <p className="text-muted-foreground">{user.email}</p>
+              <h3 className="font-semibold text-lg">
+                {[user.firstName, user.lastName].filter(Boolean).join(" ") || "User"}
+              </h3>
+              <p className="text-sm text-muted-foreground">{user.email}</p>
+              <div className="flex gap-2 mt-2">
+                <Badge>{user.role}</Badge>
+                {user.isLocked && <Badge variant="destructive">Locked</Badge>}
+                {!user.isActive && <Badge variant="secondary">Inactive</Badge>}
+                {user.isApproved === false && <Badge className="bg-yellow-500">Pending</Badge>}
+              </div>
             </div>
           </div>
-
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <Label className="text-muted-foreground text-xs">Role</Label>
-              <p className="font-medium">{user.role || "Viewer"}</p>
+              <Label className="text-xs text-muted-foreground">Department</Label>
+              <p className="text-sm font-medium">{user.department || "-"}</p>
             </div>
             <div>
-              <Label className="text-muted-foreground text-xs">Status</Label>
-              <p className="font-medium">
-                {user.isLocked ? "Locked" : user.isActive === false ? "Inactive" : "Active"}
+              <Label className="text-xs text-muted-foreground">Phone</Label>
+              <p className="text-sm font-medium">{user.phone || "-"}</p>
+            </div>
+            <div className="col-span-2">
+              <Label className="text-xs text-muted-foreground">Notes</Label>
+              <p className="text-sm font-medium bg-muted p-2 rounded-md mt-1 min-h-[60px]">
+                {user.notes || "No notes available."}
               </p>
             </div>
             <div>
-              <Label className="text-muted-foreground text-xs">Department</Label>
-              <p className="font-medium">{user.department || "-"}</p>
-            </div>
-            <div>
-              <Label className="text-muted-foreground text-xs">Phone</Label>
-              <p className="font-medium">{user.phone || "-"}</p>
-            </div>
-            <div>
-              <Label className="text-muted-foreground text-xs">Created</Label>
-              <p className="font-medium">
-                {user.createdAt ? new Date(user.createdAt).toLocaleDateString() : "-"}
-              </p>
-            </div>
-            <div>
-              <Label className="text-muted-foreground text-xs">Last Login</Label>
-              <p className="font-medium">
+              <Label className="text-xs text-muted-foreground">Last Login</Label>
+              <p className="text-sm font-medium">
                 {user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleString() : "Never"}
               </p>
             </div>
-            {user.isLocked && user.lockedAt && (
-              <>
-                <div>
-                  <Label className="text-muted-foreground text-xs">Locked At</Label>
-                  <p className="font-medium text-destructive">
-                    {new Date(user.lockedAt).toLocaleString()}
-                  </p>
-                </div>
-                <div>
-                  <Label className="text-muted-foreground text-xs">Login Attempts</Label>
-                  <p className="font-medium text-destructive">{user.loginAttempts || 0}</p>
-                </div>
-              </>
-            )}
-          </div>
-
-          {user.notes && (
             <div>
-              <Label className="text-muted-foreground text-xs">Notes</Label>
-              <p className="mt-1 text-sm">{user.notes}</p>
+              <Label className="text-xs text-muted-foreground">Created At</Label>
+              <p className="text-sm font-medium">
+                {user.createdAt ? new Date(user.createdAt).toLocaleDateString() : "-"}
+              </p>
             </div>
-          )}
+          </div>
         </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)} data-testid="button-close-view">
-            Close
-          </Button>
-        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

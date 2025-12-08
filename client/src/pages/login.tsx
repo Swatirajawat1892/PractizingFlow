@@ -21,6 +21,8 @@ export default function Login() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    console.log("LOGIN: handleSubmit called");
+    console.log("LOGIN: Form data:", formData);
     setIsLoading(true);
 
     try {
@@ -48,7 +50,7 @@ export default function Login() {
         title: "Welcome back!",
         description: "You have been signed in successfully.",
       });
-      
+
       await refetch();
       setLocation("/");
     } catch (error) {
@@ -83,7 +85,7 @@ export default function Login() {
                 <Label htmlFor="email">Email</Label>
                 <Input
                   id="email"
-                  type="email"
+                  type="text"
                   placeholder="you@example.com"
                   value={formData.email}
                   onChange={(e) => setFormData({ ...formData, email: e.target.value })}
@@ -132,9 +134,9 @@ export default function Login() {
                   Forgot password?
                 </Button>
               </div>
-              <Button 
-                type="submit" 
-                className="w-full" 
+              <Button
+                type="submit"
+                className="w-full"
                 disabled={isLoading}
                 data-testid="button-submit"
               >

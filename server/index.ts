@@ -4,6 +4,27 @@ import { registerRoutes } from "./routes";
 import { serveStatic } from "./static";
 import { seedCarcRarc } from "./seed-carc-rarc";
 import { seedDummyData } from "./seed-dummy";
+import { storage } from "./storage";
+
+async function seedAdmin() {
+  try {
+    const adminEmail = "admin";
+    const existingAdmin = await storage.getUserByEmail(adminEmail);
+    if (!existingAdmin) {
+      console.log("Seeding default admin user...");
+      const user = await storage.createUserWithPassword(adminEmail, "admin", "System", "Admin");
+      // Update admin specific fields (since default creation sets isApproved=false)
+      await storage.updateUser(user.id, {
+        isApproved: true,
+        mustChangePassword: true,
+        role: "Admin"
+      });
+      console.log("Default admin user created: admin/admin");
+    }
+  } catch (error) {
+    console.error("Failed to seed admin user:", error);
+  }
+}
 
 const app = express();
 
@@ -61,6 +82,7 @@ app.use((req, res, next) => {
 });
 
 (async () => {
+  await seedAdmin();
   const httpServer = await registerRoutes(app);
 
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {

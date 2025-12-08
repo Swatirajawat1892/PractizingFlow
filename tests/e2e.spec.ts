@@ -1,6 +1,6 @@
-
 import { test, expect } from '@playwright/test';
 import fs from 'fs';
+import { loginAsAdmin } from './utils';
 
 function log(msg: string) {
     console.log(msg);
@@ -8,39 +8,17 @@ function log(msg: string) {
 }
 
 test.describe('DenialFlow System E2E', () => {
-    const timestamp = Date.now();
-    const email = `playwright_${timestamp}@example.com`;
-    const password = 'Password@123';
-
     // Clear log file
     fs.writeFileSync('e2e-logs.txt', 'START\n');
 
-    test('Full User Journey: Register, Dashboard, Charges, Logout', async ({ page }) => {
+    test('Full User Journey: Dashboard, Charges, Logout', async ({ page }) => {
         try {
             page.on('console', msg => log(`PAGE LOG: ${msg.text()}`));
             page.on('pageerror', exception => log(`PAGE ERROR: ${exception}`));
 
-            // 1. Registration
-            log(`[Test] Registering user: ${email}`);
-            await page.goto('/register');
-            await page.waitForLoadState('domcontentloaded');
-
-            // Check if we are on error overlay
-            if (await page.getByText('Build failed').isVisible()) {
-                log("VITE BUILD FAILED");
-            }
-
-            // Using robust CSS selectors
-            await page.fill('input#firstName', 'Test');
-            await page.fill('input#lastName', 'User');
-            await page.fill('input#email', email);
-            await page.fill('input#password', password);
-
-            log('[Test] Clicking Create Account');
-            await page.click('button[type="submit"]');
-
-            log('[Test] Waiting for Dashboard URL');
-            await expect(page).toHaveURL('/', { timeout: 30000 });
+            // 1. Login
+            log('[Test] Logging in as Admin');
+            await loginAsAdmin(page);
 
             // 2. Dashboard Verification
             log('[Test] Verifying Dashboard content');

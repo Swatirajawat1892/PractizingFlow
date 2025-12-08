@@ -1,6 +1,6 @@
-
 import { test, expect } from '@playwright/test';
 import fs from 'fs';
+import { loginAsAdmin } from './utils';
 
 function log(msg: string) {
     console.log(msg);
@@ -14,14 +14,8 @@ test.describe('Charges Management Feature', () => {
 
     test('Charges List & Details', async ({ page }) => {
         try {
-            // Register
-            await page.goto('/register');
-            await page.fill('input#firstName', 'Charge');
-            await page.fill('input#lastName', 'Tester');
-            await page.fill('input#email', email);
-            await page.fill('input#password', password);
-            await page.click('button[type="submit"]');
-            await expect(page).toHaveURL('/');
+            // Login
+            await loginAsAdmin(page);
 
             // Navigate to Charges
             await page.click('a[href="/charges"]');

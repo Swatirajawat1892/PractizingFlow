@@ -14,6 +14,7 @@ import {
   text,
   smallint,
   primaryKey,
+  bigint,
 } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
@@ -41,6 +42,8 @@ export const users = pgTable("users", {
   department: varchar("department"),
   phone: varchar("phone"),
   isActive: boolean("is_active").default(true),
+  isApproved: boolean("is_approved").default(false),
+  mustChangePassword: boolean("must_change_password").default(false),
   isLocked: boolean("is_locked").default(false),
   lockedAt: timestamp("locked_at"),
   lockedBy: varchar("locked_by"),
@@ -93,7 +96,7 @@ export type InsertUser = z.infer<typeof insertUserSchema>;
 
 // Medical Charges/Denials Data Table - Comprehensive schema matching SQL Server table
 export const chargesReportData = pgTable("charges_report_data", {
-  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  id: bigint("id", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
   chargeId: integer("charge_id"),
   chargePostDate: date("charge_post_date"),
   dosDate: date("dos_date"),
@@ -110,8 +113,8 @@ export const chargesReportData = pgTable("charges_report_data", {
   insuranceCompanyId: integer("insurance_company_id"),
   insuranceCompanyName: varchar("insurance_company_name", { length: 200 }),
   companyType: varchar("company_type", { length: 200 }),
-  performingProviderId: integer("performing_provider_id"),
-  performingProviderName: varchar("performing_provider_name", { length: 200 }),
+  performingProviderId: integer("perforing_provider_id"), // Matches SQL typo "Perforing"
+  performingProviderName: varchar("perforing_provider_name", { length: 200 }), // Matches SQL typo "Perforing"
   paymentReceived: varchar("payment_received", { length: 50 }),
   claimId: integer("claim_id"),
   claimSentDate: date("claim_sent_date"),
@@ -151,8 +154,8 @@ export const chargesReportData = pgTable("charges_report_data", {
   billFacilityName: varchar("bill_facility_name", { length: 200 }),
   supervisingProviderId: integer("supervising_provider_id"),
   supervisingProviderName: varchar("supervising_provider_name", { length: 200 }),
-  orderingProviderId: integer("ordering_provider_id"),
-  orderingProviderName: varchar("ordering_provider_name", { length: 200 }),
+  orderingProviderId: integer("orderring_provider_id"), // Matches SQL typo "Orderring"
+  orderingProviderName: varchar("orderring_provider_name", { length: 200 }), // Matches SQL typo "Orderring"
   mod1: varchar("mod1", { length: 5 }),
   mod2: varchar("mod2", { length: 5 }),
   mod3: varchar("mod3", { length: 5 }),
@@ -199,9 +202,9 @@ export const chargesReportData = pgTable("charges_report_data", {
   patientPhone: varchar("patient_phone", { length: 20 }),
   patientSsn: varchar("patient_ssn", { length: 20 }),
   performingQualification: varchar("performing_qualification", { length: 200 }),
-  orderingQualification: varchar("ordering_qualification", { length: 200 }),
-  refDoctorId: integer("ref_doctor_id"),
-  refDoctorName: varchar("ref_doctor_name", { length: 100 }),
+  orderingQualification: varchar("orderring_qualification", { length: 200 }), // Matches SQL typo "Orderring"
+  refDoctorId: integer("ref_dcotor_id"), // Matches SQL typo "RefDcotor"
+  refDoctorName: varchar("ref_dcotor_name", { length: 100 }), // Matches SQL typo "RefDcotor"
   chargeUId: uuid("charge_uid"),
   noteCategoryName: varchar("note_category_name", { length: 200 }),
   chargeNote: varchar("charge_note", { length: 2000 }),
