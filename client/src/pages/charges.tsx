@@ -56,7 +56,7 @@ export default function ChargesPage() {
   const [selectedCharge, setSelectedCharge] = useState<ChargeReportData | null>(null);
   const [isEditOpen, setIsEditOpen] = useState(false);
 
-  const { data: charges = [], isLoading, refetch } = useQuery<ChargeReportData[]>({
+  const { data: charges = [], isLoading, isFetching, refetch } = useQuery<ChargeReportData[]>({
     queryKey: ["/api/charges"],
   });
 
@@ -140,9 +140,65 @@ export default function ChargesPage() {
   };
 
   const handleExport = () => {
+    // Export all filtered rows (not just current page)
+    if (filteredData.length === 0) {
+      toast({
+        title: "No data to export",
+        description: "There are no records matching the current filters.",
+      });
+      return;
+    }
+
+    const headers = [
+      "ID",
+      "Patient Name",
+      "DOS Date",
+      "Payer",
+      "CPT Code",
+      "Charge Amount",
+      "Denial",
+      "Reason Code",
+      "Reason Description",
+    ];
+
+    const escapeCsv = (value: unknown) => {
+      if (value === null || value === undefined) return "";
+      const str = String(value);
+      if (/[",\n]/.test(str)) {
+        return `"${str.replace(/"/g, '""')}"`;
+      }
+      return str;
+    };
+
+    const rows = filteredData.map((row) => [
+      row.id,
+      row.patientName,
+      row.dosDate,
+      row.insuranceCompanyName,
+      row.cptCode,
+      row.chargeAmount,
+      row.denial,
+      row.reasonCode1,
+      row.reasonCodeDescription,
+    ]);
+
+    const csvContent =
+      [headers.map(escapeCsv).join(","), ...rows.map((r) => r.map(escapeCsv).join(","))].join("\n");
+
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const date = new Date().toISOString().slice(0, 10);
+    link.href = url;
+    link.setAttribute("download", `charges-${date}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+
     toast({
-      title: "Export started",
-      description: "Your data export is being prepared. You'll be notified when it's ready.",
+      title: "Export complete",
+      description: `Exported ${filteredData.length} record(s) to CSV.`,
     });
   };
 
@@ -167,11 +223,11 @@ export default function ChargesPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => refetch()} className="gap-2">
-            <RefreshCw className="h-4 w-4" />
+          <Button variant="outline" size="sm" onClick={() => refetch()} className="gap-2 cursor-pointer">
+            <RefreshCw className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`} />
             Refresh
           </Button>
-          <Button variant="outline" size="sm" onClick={handleExport} className="gap-2">
+          <Button variant="outline" size="sm" onClick={handleExport} className="gap-2 cursor-pointer">
             <Download className="h-4 w-4" />
             Export
           </Button>
@@ -197,14 +253,14 @@ export default function ChargesPage() {
                 />
               </div>
               <Select value={statusFilter} onValueChange={(v) => { setStatusFilter(v); setCurrentPage(1); }}>
-                <SelectTrigger className="w-full sm:w-[140px] h-9">
+                <SelectTrigger className="w-full sm:w-[140px] h-9 cursor-pointer">
                   <Filter className="h-4 w-4 mr-2" />
                   <SelectValue placeholder="Status" />
                 </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Status</SelectItem>
-                  <SelectItem value="paid">Paid Only</SelectItem>
-                  <SelectItem value="denied">Denied Only</SelectItem>
+                <SelectContent className="cursor-pointer">
+                  <SelectItem className="cursor-pointer" value="all">All Status</SelectItem>
+                  <SelectItem className="cursor-pointer" value="paid">Paid Only</SelectItem>
+                  <SelectItem className="cursor-pointer" value="denied">Denied Only</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -281,27 +337,27 @@ export default function ChargesPage() {
                         )}
                       </TableCell>
                       <TableCell className="text-right">
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
+                        <DropdownMenu >
+                          <DropdownMenuTrigger asChild className="cursor-pointer">
                             <Button variant="ghost" className="h-8 w-8 p-0" data-testid={`button-actions-${row.id}`}>
-                              <span className="sr-only">Open menu</span>
-                              <MoreHorizontal className="h-4 w-4" />
+                              <span className="sr-only cursor-pointer">Open menu</span>
+                              <MoreHorizontal className="h-4 w-4 cursor-pointer" />
                             </Button>
                           </DropdownMenuTrigger>
                           <DropdownMenuContent align="end">
                             <DropdownMenuLabel>Actions</DropdownMenuLabel>
-                            <DropdownMenuItem onClick={() => handleViewDetails(row.id)}>
+                            <DropdownMenuItem className="cursor-pointer" onClick={() => handleViewDetails(row.id)}>
                               <Eye className="mr-2 h-4 w-4" />
                               View Details
                             </DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => handleAction("Edit", row.id)}>
-                              <FileEdit className="mr-2 h-4 w-4" />
+                            <DropdownMenuItem className="cursor-pointer" onClick={() => handleAction("Edit", row.id)}>
+                              <FileEdit className="mr-2 h-4 w-4 cursor-pointer" />
                               Edit Record
                             </DropdownMenuItem>
                             <DropdownMenuSeparator />
                             {row.denial === "Yes" && (
-                              <DropdownMenuItem onClick={() => handleAction("Resubmit Appeal", row.id)}>
-                                <Send className="mr-2 h-4 w-4" />
+                              <DropdownMenuItem className="cursor-pointer" onClick={() => handleAction("Resubmit Appeal", row.id)}>
+                                <Send className="mr-2 h-4 w-4 cursor-pointer" />
                                 Resubmit Appeal
                               </DropdownMenuItem>
                             )}
@@ -320,12 +376,12 @@ export default function ChargesPage() {
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
               <span>Show</span>
               <Select value={String(itemsPerPage)} onValueChange={handleItemsPerPageChange}>
-                <SelectTrigger className="w-[70px] h-8">
+                <SelectTrigger className="w-[70px] h-8 cursor-pointer">
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent className="cursor-pointer">
                   {ITEMS_PER_PAGE_OPTIONS.map((option) => (
-                    <SelectItem key={option} value={String(option)}>
+                    <SelectItem className="cursor-pointer" key={option} value={String(option)}>
                       {option}
                     </SelectItem>
                   ))}
@@ -342,7 +398,7 @@ export default function ChargesPage() {
                 <Button
                   variant="outline"
                   size="icon"
-                  className="h-8 w-8"
+                  className="h-8 w-8 cursor-pointer"
                   onClick={() => handlePageChange(currentPage - 1)}
                   disabled={currentPage === 1}
                   data-testid="button-prev-page"
@@ -365,7 +421,7 @@ export default function ChargesPage() {
                       key={pageNum}
                       variant={currentPage === pageNum ? "default" : "outline"}
                       size="icon"
-                      className="h-8 w-8"
+                      className="h-8 w-8 cursor-pointer"
                       onClick={() => handlePageChange(pageNum)}
                       data-testid={`button-page-${pageNum}`}
                     >
@@ -376,7 +432,7 @@ export default function ChargesPage() {
                 <Button
                   variant="outline"
                   size="icon"
-                  className="h-8 w-8"
+                  className="h-8 w-8 cursor-pointer"
                   onClick={() => handlePageChange(currentPage + 1)}
                   disabled={currentPage === totalPages || totalPages === 0}
                   data-testid="button-next-page"
