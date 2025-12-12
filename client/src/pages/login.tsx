@@ -15,11 +15,11 @@ export default function Login() {
   const [isLoading, setIsLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [formData, setFormData] = useState({
-    email: "",
+    UserName: "",
     password: "",
   });
   const [errors, setErrors] = useState<{
-    email?: string;
+    UserName?: string;
     password?: string;
   }>({});
 
@@ -28,13 +28,13 @@ export default function Login() {
 
     const newErrors: typeof errors = {};
 
-    if (!formData.email.trim()) {
-      newErrors.email = "Email is required";
+    if (!formData.UserName.trim()) {
+      newErrors.UserName = "User Name is required";
     } else {
-      // Basic email format check
-      // const emailPattern = /^\S+@\S+\.\S+$/;
-      // if (!emailPattern.test(formData.email.trim())) {
-      //   newErrors.email = "Please enter a valid email address";
+      // Basic UserName format check
+      // const UserNamePattern = /^\S+@\S+\.\S+$/;
+      // if (!UserNamePattern.test(formData.UserName.trim())) {
+      //   newErrors.UserName = "Please enter a valid UserName address";
       // }
     }
 
@@ -55,7 +55,11 @@ export default function Login() {
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify(formData),
+        // Backend expects UserName and UserPassword keys
+        body: JSON.stringify({
+          UserName: formData.UserName,
+          UserPassword: formData.password,
+        }),
         credentials: "include",
       });
 
@@ -64,7 +68,7 @@ export default function Login() {
       if (!response.ok) {
         toast({
           title: "Login Failed",
-          description: data.message || "Invalid email or password",
+          description: data.message || "Invalid username or password",
           variant: "destructive",
         });
         return;
@@ -106,21 +110,21 @@ export default function Login() {
           <CardContent>
             <form onSubmit={handleSubmit} noValidate className="space-y-4">
               <div className="space-y-2">
-                <Label htmlFor="email">Email</Label>
+                <Label htmlFor="UserName">User Name</Label>
                 <Input
-                  id="email"
+                  id="UserName"
                   type="text"
-                  placeholder="you@example.com"
-                  value={formData.email}
+                  placeholder="Enter your user name"
+                  value={formData.UserName}
                   onChange={(e) => {
-                    setFormData({ ...formData, email: e.target.value });
-                    if (errors.email) setErrors({ ...errors, email: undefined });
+                    setFormData({ ...formData, UserName: e.target.value });
+                    if (errors.UserName) setErrors({ ...errors, UserName: undefined });
                   }}
                   disabled={isLoading}
-                  data-testid="input-email"
+                  data-testid="input-UserName"
                 />
-                {errors.email && (
-                  <p className="mt-1 text-xs text-red-500">{errors.email}</p>
+                {errors.UserName && (
+                  <p className="mt-1 text-xs text-red-500">{errors.UserName}</p>
                 )}
               </div>
               <div className="space-y-2">
