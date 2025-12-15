@@ -251,6 +251,106 @@ const chargesListSelect = {
   CreatedDate: true,
 };
 
+// Shared helper for Denials filters (used by /api/denials/search and /api/denials/summary)
+function buildDenialsBaseWhere(query: any) {
+  const {
+    fromDate,
+    toDate,
+    payer,
+    carcCode,
+    rarcCode,
+    showContractualAdjustments,
+    showPatientResponsibility,
+  } = query ?? {};
+
+  const where: any = {};
+
+  // Date range on Date of Service
+  if (typeof fromDate === "string" || typeof toDate === "string") {
+    const dosFilter: any = {};
+    if (typeof fromDate === "string" && fromDate.trim() !== "") {
+      const d = new Date(fromDate);
+      if (!Number.isNaN(d.getTime())) dosFilter.gte = d;
+    }
+    if (typeof toDate === "string" && toDate.trim() !== "") {
+      const d = new Date(toDate);
+      if (!Number.isNaN(d.getTime())) dosFilter.lte = d;
+    }
+    if (Object.keys(dosFilter).length > 0) {
+      where.DosDate = dosFilter;
+    }
+  }
+
+  if (typeof payer === "string" && payer.trim() !== "") {
+    where.InsuranceCompanyName = payer.trim();
+  }
+
+  if (typeof carcCode === "string" && carcCode.trim() !== "") {
+    where.ReasonCode1 = carcCode.trim();
+  }
+
+  if (typeof rarcCode === "string" && rarcCode.trim() !== "") {
+    where.RemarkCode1 = rarcCode.trim();
+  }
+
+  // Toggle filters for specific CARC groups
+  const showCA =
+    String(showContractualAdjustments ?? "").toLowerCase() === "true";
+  const showPR =
+    String(showPatientResponsibility ?? "").toLowerCase() === "true";
+
+  const and: any[] = [];
+
+  // When contractual adjustments are hidden, exclude common CO-45 style codes
+  if (!showCA) {
+    and.push({
+      OR: [
+        { ReasonCode1: null },
+        { NOT: { ReasonCode1: { startsWith: "CO45" } } },
+      ],
+    });
+  }
+
+  // When patient responsibility is hidden, exclude PR group codes
+  if (!showPR) {
+    and.push({
+      OR: [
+        { ReasonCode1: null },
+        { NOT: { ReasonCode1: { startsWith: "PR" } } },
+      ],
+    });
+  }
+
+  if (and.length > 0) {
+    where.AND = and;
+  }
+
+  return where;
+}
+
+// --- Simple in-memory caches for reference data to avoid repeated heavy queries ---
+
+let payersCache:
+  | {
+      data: string[];
+      expiresAt: number;
+    }
+  | null = null;
+
+let carcCache:
+  | {
+      data: { carcCode: string; description: string }[];
+      expiresAt: number;
+    }
+  | null = null;
+
+let rarcCache:
+  | {
+      data: { rarcCode: string; description: string }[];
+      expiresAt: number;
+    }
+  | null = null;
+
 // List charges (used by Dashboard, Charges list, etc.)
 app.get("/api/charges", async (req, res) => {
   const user = await requireAuth(req, res);
@@ -424,6 +524,709 @@ app.patch("/api/charges/:id", async (req, res) => {
   } catch (err) {
     console.error("Error in PATCH /api/charges/:id:", err);
     return res.status(500).json({ message: "Failed to update charge" });
+  }
+});
+
+// --- Denials API (used by Denials Workbench page) ---
+
+// Distinct list of payers for filter dropdown
+app.get("/api/payers", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  try {
+    const now = Date.now();
+    if (payersCache && payersCache.expiresAt > now) {
+      return res.json(payersCache.data);
+    }
+
+    const rows = await prisma.chargesReportData.findMany({
+      select: { InsuranceCompanyName: true },
+      where: { InsuranceCompanyName: { not: null } },
+      distinct: ["InsuranceCompanyName"],
+      orderBy: { InsuranceCompanyName: "asc" },
+      take: 500,
+    });
+
+    const payers = rows
+      .map((r) => r.InsuranceCompanyName)
+      .filter((p): p is string => !!p && p.trim() !== "");
+
+    payersCache = {
+      data: payers,
+      expiresAt: now + 5 * 60 * 1000,
+    };
+
+    return res.json(payers);
+  } catch (err) {
+    console.error("Error in /api/payers:", err);
+    return res.status(500).json({ message: "Failed to load payers" });
+  }
+});
+
+// CARC master (Claim Adjustment Reason Codes)
+app.get("/api/carc", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  try {
+    const now = Date.now();
+    if (carcCache && carcCache.expiresAt > now) {
+      return res.json(carcCache.data);
+    }
+
+    const rows = await prisma.configAdjustmentReasonCode.findMany({
+      orderBy: { ReasonCode: "asc" },
+      take: 2000,
+    });
+
+    const result = rows.map((r) => {
+      const carcCode = (r.ReasonCode || `${r.GroupCode}${r.Code}`).trim();
+      const description =
+        r.Description || r.CodeDescription || r.CategoryDescription || "";
+      const isActive = (r.ActiveFlag ?? 1) !== 0;
+      return {
+        carcCode,
+        description,
+        isActive,
+        sourceVersion: r.CodeType || "",
+      };
+    });
+
+    carcCache = {
+      data: result,
+      expiresAt: now + 5 * 60 * 1000,
+    };
+
+    return res.json(result);
+  } catch (err) {
+    console.error("Error in /api/carc:", err);
+    return res.status(500).json({ message: "Failed to load CARC codes" });
+  }
+});
+
+app.post("/api/carc", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const { carcCode, description, isActive, sourceVersion } = req.body ?? {};
+
+  if (!carcCode || typeof carcCode !== "string") {
+    return res.status(400).json({ message: "carcCode is required" });
+  }
+
+  try {
+    const trimmed = carcCode.trim().toUpperCase();
+    const groupCode = trimmed.slice(0, 2);
+    const codePart = trimmed.slice(2) || trimmed;
+    const desc = (description ?? "").trim();
+    const activeFlag = isActive === false ? 0 : 1;
+
+    await prisma.configAdjustmentReasonCode.upsert({
+      where: {
+        Code_ReasonCode: {
+          Code: codePart,
+          ReasonCode: trimmed,
+        },
+      },
+      create: {
+        GroupCode: groupCode,
+        Code: codePart,
+        ReasonCode: trimmed,
+        CodeType: sourceVersion || "CUSTOM",
+        Category: "",
+        CategoryDescription: "",
+        CodeDescription: desc,
+        Description: desc,
+        ActiveFlag: activeFlag,
+      } as any,
+      update: {
+        CodeDescription: desc,
+        Description: desc,
+        CodeType: sourceVersion || "CUSTOM",
+        ActiveFlag: activeFlag,
+      },
+    });
+
+    carcCache = null; // bust cache
+
+    return res.status(201).json({
+      carcCode: trimmed,
+      description: desc,
+      isActive: activeFlag !== 0,
+      sourceVersion: sourceVersion || "CUSTOM",
+    });
+  } catch (err) {
+    console.error("Error in POST /api/carc:", err);
+    return res.status(500).json({ message: "Failed to save CARC code" });
+  }
+});
+
+app.patch("/api/carc/:code", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const codeParam = req.params.code;
+  const { description, isActive, sourceVersion } = req.body ?? {};
+
+  if (!codeParam) {
+    return res.status(400).json({ message: "carc code is required" });
+  }
+
+  try {
+    const trimmed = codeParam.trim().toUpperCase();
+    const desc = (description ?? "").trim();
+    const activeFlag = isActive === false ? 0 : 1;
+
+    await prisma.configAdjustmentReasonCode.updateMany({
+      where: { ReasonCode: trimmed },
+      data: {
+        CodeDescription: desc,
+        Description: desc,
+        CodeType: sourceVersion || undefined,
+        ActiveFlag: activeFlag,
+      },
+    });
+
+    carcCache = null;
+
+    return res.json({
+      carcCode: trimmed,
+      description: desc,
+      isActive: activeFlag !== 0,
+      sourceVersion: sourceVersion || "",
+    });
+  } catch (err) {
+    console.error("Error in PATCH /api/carc/:code:", err);
+    return res.status(500).json({ message: "Failed to update CARC code" });
+  }
+});
+
+app.delete("/api/carc/:code", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const codeParam = req.params.code;
+  if (!codeParam) {
+    return res.status(400).json({ message: "carc code is required" });
+  }
+
+  try {
+    const trimmed = codeParam.trim().toUpperCase();
+    await prisma.configAdjustmentReasonCode.deleteMany({
+      where: { ReasonCode: trimmed },
+    });
+    carcCache = null;
+    return res.status(204).end();
+  } catch (err) {
+    console.error("Error in DELETE /api/carc/:code:", err);
+    return res.status(500).json({ message: "Failed to delete CARC code" });
+  }
+});
+
+// RARC master (Remittance Advice Remark Codes)
+app.get("/api/rarc", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  try {
+    const now = Date.now();
+    if (rarcCache && rarcCache.expiresAt > now) {
+      return res.json(rarcCache.data);
+    }
+
+    const rows = await prisma.configERARemarkCodes.findMany({
+      orderBy: [{ RemarkQualifier: "asc" }, { RemarkCode: "asc" }],
+      take: 2000,
+    });
+
+    const result = rows.map((r) => ({
+      rarcCode: (r.RemarkCode ?? "").trim(),
+      description: r.RemarkMessage ?? "",
+      isActive: r.IsActive ?? true,
+      sourceVersion: "",
+    }));
+
+    rarcCache = {
+      data: result,
+      expiresAt: now + 5 * 60 * 1000,
+    };
+
+    return res.json(result);
+  } catch (err) {
+    console.error("Error in /api/rarc:", err);
+    return res.status(500).json({ message: "Failed to load RARC codes" });
+  }
+});
+
+app.post("/api/rarc", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const { rarcCode, description, isActive, sourceVersion } = req.body ?? {};
+
+  if (!rarcCode || typeof rarcCode !== "string") {
+    return res.status(400).json({ message: "rarcCode is required" });
+  }
+
+  try {
+    const code = rarcCode.trim().toUpperCase();
+    const desc = (description ?? "").trim();
+    const active = isActive !== false;
+
+    await prisma.configERARemarkCodes.upsert({
+      where: {
+        RemarkQualifier_RemarkCode: {
+          RemarkQualifier: "",
+          RemarkCode: code,
+        },
+      },
+      create: {
+        RemarkQualifier: "",
+        RemarkCode: code,
+        RemarkMessage: desc,
+        IsActive: active,
+      },
+      update: {
+        RemarkMessage: desc,
+        IsActive: active,
+      },
+    });
+
+    rarcCache = null;
+
+    return res.status(201).json({
+      rarcCode: code,
+      description: desc,
+      isActive: active,
+      sourceVersion: sourceVersion || "",
+    });
+  } catch (err) {
+    console.error("Error in POST /api/rarc:", err);
+    return res.status(500).json({ message: "Failed to save RARC code" });
+  }
+});
+
+app.patch("/api/rarc/:code", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const codeParam = req.params.code;
+  const { description, isActive, sourceVersion } = req.body ?? {};
+
+  if (!codeParam) {
+    return res.status(400).json({ message: "rarc code is required" });
+  }
+
+  try {
+    const code = codeParam.trim().toUpperCase();
+    const desc = (description ?? "").trim();
+    const active = isActive !== false;
+
+    await prisma.configERARemarkCodes.upsert({
+      where: {
+        RemarkQualifier_RemarkCode: {
+          RemarkQualifier: "",
+          RemarkCode: code,
+        },
+      },
+      create: {
+        RemarkQualifier: "",
+        RemarkCode: code,
+        RemarkMessage: desc,
+        IsActive: active,
+      },
+      update: {
+        RemarkMessage: desc,
+        IsActive: active,
+      },
+    });
+
+    rarcCache = null;
+
+    return res.json({
+      rarcCode: code,
+      description: desc,
+      isActive: active,
+      sourceVersion: sourceVersion || "",
+    });
+  } catch (err) {
+    console.error("Error in PATCH /api/rarc/:code:", err);
+    return res.status(500).json({ message: "Failed to update RARC code" });
+  }
+});
+
+// CARC + RARC combinations with associated actions and descriptions
+app.get("/api/carc-rarc-links/with-actions", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  try {
+    const tStart = Date.now();
+
+    // 1) Distinct CARC + RARC pairs seen in denied charges
+    const [pairs, remarkSolutions] = await prisma.$transaction([
+      prisma.chargesReportData.groupBy({
+        by: ["ReasonCode1", "RemarkCode1", "ReasonCodeDescription", "Remark1Desc"],
+        where: {
+          Denial: "Yes",
+          ReasonCode1: { not: null },
+        },
+        orderBy: {
+          ReasonCode1: "asc",
+        },
+      }),
+      prisma.remarkCodeSolution.findMany({
+        where: {
+          RemarkCode: { not: null },
+          Solution: { not: null },
+        },
+        orderBy: [{ RemarkCode: "asc" }, { StepNumber: "asc" }],
+      }),
+    ]);
+
+    // 2) Build actions lookup by RARC code from RemarkCodeSolution
+    const actionsByRarc = new Map<string, any[]>();
+    for (const s of remarkSolutions) {
+      const code = (s.RemarkCode ?? "").trim();
+      if (!code) continue;
+      if (!actionsByRarc.has(code)) {
+        actionsByRarc.set(code, []);
+      }
+      actionsByRarc.get(code)!.push({
+        id: s.Id,
+        actionOrder: s.StepNumber ?? 0,
+        actionText: s.Solution ?? "",
+      });
+    }
+
+    // 3) Build link objects expected by the frontend
+    const links = pairs.map((p) => {
+      const carcCode = (p.ReasonCode1 ?? "").trim();
+      const rarcCode = (p.RemarkCode1 ?? "").trim() || "NONE";
+
+      const groupCode = carcCode.startsWith("CO")
+        ? "CO"
+        : carcCode.startsWith("PR")
+        ? "PR"
+        : carcCode.startsWith("OA")
+        ? "OA"
+        : carcCode.startsWith("PI")
+        ? "PI"
+        : "Other";
+
+      const isDenial = groupCode !== "PR";
+
+      return {
+        carcCode,
+        rarcCode,
+        isDenial,
+        category: null,
+        carcDescription: p.ReasonCodeDescription ?? "",
+        rarcDescription: p.Remark1Desc ?? "",
+        actions: actionsByRarc.get(rarcCode) ?? [],
+      };
+    });
+
+    const duration = Date.now() - tStart;
+    log(`GET /api/carc-rarc-links/with-actions returned ${links.length} in ${duration}ms`, "carc-rarc");
+
+    return res.json(links);
+  } catch (err) {
+    console.error("Error in /api/carc-rarc-links/with-actions:", err);
+    return res
+      .status(500)
+      .json({ message: "Failed to load CARC/RARC combinations with actions" });
+  }
+});
+
+// Create a new action for a CARC/RARC pair (stored by RARC code)
+app.post("/api/carc-rarc-actions", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const { carcCode, rarcCode, actionOrder, actionText } = req.body ?? {};
+
+  if (!rarcCode || typeof rarcCode !== "string") {
+    return res.status(400).json({ message: "rarcCode is required" });
+  }
+  if (!actionText || typeof actionText !== "string") {
+    return res.status(400).json({ message: "actionText is required" });
+  }
+
+  try {
+    const code = rarcCode.trim().toUpperCase() || "NONE";
+    const order = Number(actionOrder) > 0 ? Number(actionOrder) : 1;
+
+    const created = await prisma.remarkCodeSolution.create({
+      data: {
+        RemarkCode: code,
+        StepNumber: order,
+        Solution: actionText.trim(),
+      },
+    });
+
+    return res.status(201).json({
+      id: created.Id,
+      carcCode: carcCode ?? null,
+      rarcCode: code,
+      actionOrder: order,
+      actionText: actionText.trim(),
+      isActive: true,
+    });
+  } catch (err) {
+    console.error("Error in POST /api/carc-rarc-actions:", err);
+    return res.status(500).json({ message: "Failed to create action" });
+  }
+});
+
+// Delete an action by id
+app.delete("/api/carc-rarc-actions/:id", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) {
+    return res.status(400).json({ message: "Invalid action id" });
+  }
+
+  try {
+    await prisma.remarkCodeSolution.delete({
+      where: { Id: id },
+    });
+
+    return res.status(204).end();
+  } catch (err) {
+    console.error("Error in DELETE /api/carc-rarc-actions/:id:", err);
+    return res.status(500).json({ message: "Failed to delete action" });
+  }
+});
+
+// Summary metrics for Denials Workbench
+app.get("/api/denials/summary", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  try {
+    const baseWhere = buildDenialsBaseWhere(req.query);
+
+    // Actual denials (non-patient-responsibility) - Denial = Yes, exclude PR group
+    const actualWhere: any = {
+      ...baseWhere,
+      Denial: "Yes",
+      OR: [{ ReasonCode1: null }, { NOT: { ReasonCode1: { startsWith: "PR" } } }],
+    };
+
+    const patientRespWhere: any = {
+      ...baseWhere,
+      Denial: "Yes",
+      ReasonCode1: { startsWith: "PR" },
+    };
+
+    const [actualAgg, patientAgg, totalChargesAgg, pendingReviewAgg, resolutionSample] =
+      await prisma.$transaction([
+        prisma.chargesReportData.aggregate({
+          where: actualWhere,
+          _sum: { DenialAmount: true },
+          _count: { _all: true },
+        }),
+        prisma.chargesReportData.aggregate({
+          where: patientRespWhere,
+          _sum: { DenialAmount: true },
+          _count: { _all: true },
+        }),
+        prisma.chargesReportData.aggregate({
+          where: baseWhere,
+          _sum: { ChargeAmount: true },
+        }),
+        prisma.chargesReportData.aggregate({
+          where: { ...baseWhere, Denial: "Yes", ReviewNeeded: true },
+          _count: { _all: true },
+        }),
+        prisma.chargesReportData.findMany({
+          where: { ...baseWhere, Denial: "Yes" },
+          select: {
+            DosDate: true,
+            RemitDate: true,
+            CreatedDate: true,
+            ReasonCode1: true,
+            ReasonCodeDescription: true,
+          },
+          take: 1000,
+        }),
+      ]);
+
+    const totalCharges = totalChargesAgg._sum.ChargeAmount ?? 0;
+    const totalDenials = (actualAgg._sum.DenialAmount ?? 0) + (patientAgg._sum.DenialAmount ?? 0);
+
+    // Approximate denial rate by revenue
+    const denialRate =
+      totalCharges > 0 ? Number(((totalDenials / totalCharges) * 100).toFixed(1)) : 0;
+
+    // Approximate average resolution days from DOS/CreatedDate to RemitDate/now
+    let avgResolutionDays = 0;
+    const reasonCounts: Record<string, { count: number; description: string }> = {};
+
+    const toDateValue = (value: any): Date | null => {
+      if (!value) return null;
+      if (value instanceof Date) return value;
+      const d = new Date(value as any);
+      return Number.isNaN(d.getTime()) ? null : d;
+    };
+
+    if (resolutionSample.length > 0) {
+      const now = new Date();
+      let totalDays = 0;
+      let count = 0;
+      for (const r of resolutionSample) {
+        const start =
+          toDateValue(r.RemitDate) ??
+          toDateValue(r.DosDate) ??
+          toDateValue(r.CreatedDate);
+        if (!start) continue;
+        const end = toDateValue(r.RemitDate) ?? now;
+        const days = Math.max(
+          0,
+          Math.round((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)),
+        );
+
+        // Track top denial reason (CARC) from the same sample
+        const code = (r.ReasonCode1 as string | null) ?? undefined;
+        if (code) {
+          if (!reasonCounts[code]) {
+            reasonCounts[code] = {
+              count: 1,
+              description: (r.ReasonCodeDescription as string | null) ?? "",
+            };
+          } else {
+            reasonCounts[code].count += 1;
+            // Prefer non-empty description if we don't have one yet
+            if (!reasonCounts[code].description && r.ReasonCodeDescription) {
+              reasonCounts[code].description = r.ReasonCodeDescription as string;
+            }
+          }
+        }
+
+        totalDays += days;
+        count += 1;
+      }
+      if (count > 0) {
+        avgResolutionDays = Math.round(totalDays / count);
+      }
+    }
+
+    // Compute top denial reason from the in-memory sample
+    let topCode: string | null = null;
+    let topDescription = "";
+    let topCount = 0;
+    for (const [code, info] of Object.entries(reasonCounts)) {
+      if (info.count > topCount) {
+        topCount = info.count;
+        topCode = code;
+        topDescription = info.description;
+      }
+    }
+
+    return res.json({
+      actualDenials: {
+        count: actualAgg._count._all ?? 0,
+        amount: actualAgg._sum.DenialAmount ?? 0,
+      },
+      patientResponsibility: {
+        count: patientAgg._count._all ?? 0,
+        amount: patientAgg._sum.DenialAmount ?? 0,
+      },
+      denialRate,
+      avgResolutionDays,
+      topDenialReason:
+        topCode !== null
+          ? {
+              code: topCode,
+              description: topDescription,
+              count: topCount,
+            }
+          : null,
+      pendingReview: pendingReviewAgg._count._all ?? 0,
+    });
+  } catch (err) {
+    console.error("Error in /api/denials/summary:", err);
+    return res.status(500).json({ message: "Failed to load denials summary" });
+  }
+});
+
+// Paginated denials search for the workbench table
+app.get("/api/denials/search", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const { page, pageSize } = req.query;
+
+  const pageNum = Number(page) > 0 ? Number(page) : 1;
+  const limit = Number(pageSize) > 0 ? Number(pageSize) : 20;
+  const skip = (pageNum - 1) * limit;
+
+  // Base filters + only denied claims
+  const where = {
+    ...buildDenialsBaseWhere(req.query),
+    Denial: "Yes",
+  } as any;
+
+  try {
+    const tStart = Date.now();
+
+    const findStart = Date.now();
+    const rows = await prisma.chargesReportData.findMany({
+      where,
+      skip,
+      take: limit,
+      orderBy: { DosDate: "desc" },
+      // Only select columns actually used by the Denials table + AI dialog
+      select: {
+        Id: true,
+        ClaimId: true,
+        PatientName: true,
+        InsuranceCompanyName: true,
+        DosDate: true,
+        DenialAmount: true,
+        ReasonCode1: true,
+        RemarkCode1: true,
+        Aging: true,
+        ClaimStatus: true,
+        // Fields needed by AI assistant
+        CptCode: true,
+        Description: true,
+        ICD1: true,
+        ICD2: true,
+        ICD3: true,
+        ICD4: true,
+        Mod1: true,
+        Mod2: true,
+        POS: true,
+        ChargeAmount: true,
+      },
+    });
+    const findDuration = Date.now() - findStart;
+
+    const countStart = Date.now();
+    const total = await prisma.chargesReportData.count({ where });
+    const countDuration = Date.now() - countStart;
+
+    const totalDuration = Date.now() - tStart;
+
+    log(
+      `GET /api/denials/search: findMany=${findDuration}ms, count=${countDuration}ms, total=${totalDuration}ms`,
+      "denials",
+    );
+
+    return res.json({
+      data: rows,
+      total,
+      page: pageNum,
+      pageSize: limit,
+    });
+  } catch (err) {
+    console.error("Error in /api/denials/search:", err);
+    return res.status(500).json({ message: "Failed to load denials" });
   }
 });
 

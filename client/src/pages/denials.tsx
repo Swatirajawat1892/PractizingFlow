@@ -469,40 +469,42 @@ export default function DenialsPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {denialsData?.data.map((denial) => (
-                    <TableRow key={denial.id} data-testid={`row-denial-${denial.id}`}>
-                      <TableCell className="font-medium">{denial.claimId || "-"}</TableCell>
-                      <TableCell>{denial.patientName || "-"}</TableCell>
-                      <TableCell className="max-w-[150px] truncate">{denial.insuranceCompanyName || "-"}</TableCell>
-                      <TableCell>{denial.dosDate || "-"}</TableCell>
+                  {denialsData?.data.map((denial) => {
+                    const d = denial as any;
+                    return (
+                    <TableRow key={d.Id} data-testid={`row-denial-${d.Id}`}>
+                      <TableCell className="font-medium">{d.ClaimId || "-"}</TableCell>
+                      <TableCell>{d.PatientName || "-"}</TableCell>
+                      <TableCell className="max-w-[150px] truncate">{d.InsuranceCompanyName || "-"}</TableCell>
+                      <TableCell>{d.DosDate || "-"}</TableCell>
                       <TableCell className="text-right font-medium text-red-600">
-                        {formatCurrency(parseFloat(denial.denialAmount?.toString() || "0"))}
+                        {formatCurrency(parseFloat((d.DenialAmount ?? 0).toString()))}
                       </TableCell>
                       <TableCell>
                         <div className="flex flex-wrap gap-1">
-                          {denial.reasonCode1 && (
-                            <Badge variant="secondary" className="text-xs">{denial.reasonCode1}</Badge>
+                          {d.ReasonCode1 && (
+                            <Badge variant="secondary" className="text-xs">{d.ReasonCode1}</Badge>
                           )}
-                          {denial.remarkCode1 && (
-                            <Badge variant="outline" className="text-xs">{denial.remarkCode1}</Badge>
+                          {d.RemarkCode1 && (
+                            <Badge variant="outline" className="text-xs">{d.RemarkCode1}</Badge>
                           )}
                         </div>
                       </TableCell>
                       <TableCell>
-                        <Badge variant={getAgingBadgeVariant(denial.aging)}>{denial.aging || "-"}</Badge>
+                        <Badge variant={getAgingBadgeVariant(d.Aging)}>{d.Aging || "-"}</Badge>
                       </TableCell>
                       <TableCell>
-                        {denial.aging?.match(/(\d+)/)?.[1] || "-"}
+                        {d.Aging?.match(/(\d+)/)?.[1] || "-"}
                       </TableCell>
                       <TableCell>
-                        <Badge variant={denial.claimStatus === "Denied" ? "destructive" : "secondary"}>
-                          {denial.claimStatus || "Unknown"}
+                        <Badge variant={d.ClaimStatus === "Denied" ? "destructive" : "secondary"}>
+                          {d.ClaimStatus || "Unknown"}
                         </Badge>
                       </TableCell>
                       <TableCell>
                         <div className="flex items-center gap-1">
-                          <Link href={`/charges/${denial.id}`}>
-                            <Button variant="ghost" size="sm" data-testid={`button-view-${denial.id}`}>
+                          <Link href={`/charges/${d.Id}`}>
+                            <Button variant="ghost" size="sm" data-testid={`button-view-${d.Id}`}>
                               <Eye className="h-4 w-4 mr-1" />
                               View
                             </Button>
@@ -514,16 +516,16 @@ export default function DenialsPage() {
                               setSelectedDenial(denial);
                               setAiDialogOpen(true);
                             }}
-                            disabled={!denial.reasonCode1}
-                            title={denial.reasonCode1 ? "Get AI recommendations" : "No CARC code available"}
-                            data-testid={`button-ai-${denial.id}`}
+                            disabled={!(denial as any).ReasonCode1}
+                            title={(denial as any).ReasonCode1 ? "Get AI recommendations" : "No CARC code available"}
+                            data-testid={`button-ai-${d.Id}`}
                           >
                             <Bot className="h-4 w-4" />
                           </Button>
                         </div>
                       </TableCell>
                     </TableRow>
-                  ))}
+                  )})}
                 </TableBody>
               </Table>
 
@@ -570,8 +572,16 @@ export default function DenialsPage() {
         open={aiDialogOpen}
         onOpenChange={setAiDialogOpen}
         charge={selectedDenial}
-        carcDescription={carcs?.find(c => c.carcCode === selectedDenial?.reasonCode1)?.description}
-        rarcDescription={rarcs?.find(r => r.rarcCode === selectedDenial?.remarkCode1)?.description}
+        carcDescription={
+          selectedDenial
+            ? carcs?.find((c) => c.carcCode === (selectedDenial as any).ReasonCode1)?.description
+            : undefined
+        }
+        rarcDescription={
+          selectedDenial
+            ? rarcs?.find((r) => r.rarcCode === (selectedDenial as any).RemarkCode1)?.description
+            : undefined
+        }
       />
     </div>
   );
