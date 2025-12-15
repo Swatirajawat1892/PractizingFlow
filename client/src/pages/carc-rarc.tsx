@@ -441,10 +441,10 @@ export default function CarcRarcPage() {
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
-        <TabsList className="grid w-full grid-cols-3 max-w-md">
-          <TabsTrigger value="carc" data-testid="tab-carc">CARC Codes</TabsTrigger>
-          <TabsTrigger value="rarc" data-testid="tab-rarc">RARC Codes</TabsTrigger>
-          <TabsTrigger value="combinations" data-testid="tab-combinations">Combinations</TabsTrigger>
+        <TabsList className="grid w-full grid-cols-3 max-w-md cursor-pointer">
+          <TabsTrigger value="carc" data-testid="tab-carc" className="cursor-pointer">CARC Codes</TabsTrigger>
+          <TabsTrigger value="rarc" data-testid="tab-rarc" className="cursor-pointer">RARC Codes</TabsTrigger>
+          <TabsTrigger value="combinations" data-testid="tab-combinations" className="cursor-pointer">Combinations</TabsTrigger>
         </TabsList>
 
         {/* CARC Tab */}
@@ -456,7 +456,7 @@ export default function CarcRarcPage() {
                   <CardTitle>CARC Codes</CardTitle>
                   <CardDescription>Claim Adjustment Reason Codes (ANSI X12 standard)</CardDescription>
                 </div>
-                <Button onClick={() => { resetCarcForm(); setCarcDialogOpen(true); }} data-testid="button-add-carc">
+                <Button onClick={() => { resetCarcForm(); setCarcDialogOpen(true); }} data-testid="button-add-carc" className="cursor-pointer">
                   <Plus className="mr-2 h-4 w-4" />
                   Add CARC
                 </Button>
@@ -506,13 +506,19 @@ export default function CarcRarcPage() {
                         </TableCell>
                         <TableCell>
                           <div className="flex gap-2">
-                            <Button variant="ghost" size="sm" onClick={() => openCarcEdit(carc)} data-testid={`button-edit-carc-${carc.carcCode}`}>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => openCarcEdit(carc)}
+                              data-testid={`button-edit-carc-${carc.carcCode}`}
+                              className="cursor-pointer"
+                            >
                               <Pencil className="h-4 w-4" />
                             </Button>
                             <Button 
                               variant="ghost" 
                               size="sm" 
-                              className="text-destructive"
+                              className="text-destructive cursor-pointer"
                               onClick={() => { setDeleteTarget({ type: "carc", code: carc.carcCode }); setDeleteConfirmOpen(true); }}
                               data-testid={`button-delete-carc-${carc.carcCode}`}
                             >
@@ -538,7 +544,7 @@ export default function CarcRarcPage() {
                   <CardTitle>RARC Codes</CardTitle>
                   <CardDescription>Remittance Advice Remark Codes</CardDescription>
                 </div>
-                <Button onClick={() => { resetRarcForm(); setRarcDialogOpen(true); }} data-testid="button-add-rarc">
+                <Button onClick={() => { resetRarcForm(); setRarcDialogOpen(true); }} data-testid="button-add-rarc" className="cursor-pointer">
                   <Plus className="mr-2 h-4 w-4" />
                   Add RARC
                 </Button>
@@ -588,13 +594,19 @@ export default function CarcRarcPage() {
                         </TableCell>
                         <TableCell>
                           <div className="flex gap-2">
-                            <Button variant="ghost" size="sm" onClick={() => openRarcEdit(rarc)} data-testid={`button-edit-rarc-${rarc.rarcCode}`}>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => openRarcEdit(rarc)}
+                              data-testid={`button-edit-rarc-${rarc.rarcCode}`}
+                              className="cursor-pointer"
+                            >
                               <Pencil className="h-4 w-4" />
                             </Button>
                             <Button 
                               variant="ghost" 
                               size="sm" 
-                              className="text-destructive"
+                              className="text-destructive cursor-pointer"
                               onClick={() => { setDeleteTarget({ type: "rarc", code: rarc.rarcCode }); setDeleteConfirmOpen(true); }}
                               data-testid={`button-delete-rarc-${rarc.rarcCode}`}
                             >
@@ -637,29 +649,28 @@ export default function CarcRarcPage() {
                 <Select value={groupFilter} onValueChange={setGroupFilter}>
                   <SelectTrigger className="w-[140px]" data-testid="select-group-filter">
                     <Filter className="h-4 w-4 mr-2" />
-                    <SelectValue placeholder="Group" />
+                    <SelectValue className="cursor-pointer" placeholder="Group" />
                   </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All Groups</SelectItem>
-                    <SelectItem value="CO">CO - Contractual</SelectItem>
-                    <SelectItem value="PR">PR - Patient Resp</SelectItem>
-                    <SelectItem value="OA">OA - Other Adj</SelectItem>
-                    <SelectItem value="PI">PI - Payer Init</SelectItem>
-                    <SelectItem value="Other">Other</SelectItem>
+                  <SelectContent className="cursor-pointer">
+                    <SelectItem className="cursor-pointer" value="all">All Groups</SelectItem>
+                    <SelectItem className="cursor-pointer" value="CO">CO - Contractual</SelectItem>
+                    <SelectItem className="cursor-pointer" value="PR">PR - Patient Resp</SelectItem>
+                    <SelectItem className="cursor-pointer" value="OA">OA - Other Adj</SelectItem>
+                    <SelectItem className="cursor-pointer" value="PI">PI - Payer Init</SelectItem>
+                    <SelectItem className="cursor-pointer" value="Other">Other</SelectItem>
                   </SelectContent>
                 </Select>
                 <Select value={denialFilter} onValueChange={setDenialFilter}>
-                  <SelectTrigger className="w-[150px]" data-testid="select-denial-filter">
-                    <SelectValue placeholder="Denial Status" />
+                  <SelectTrigger className="w-[150px]" data-testid="select-denial-filter" >
+                    <SelectValue className="cursor-pointer" placeholder="Denial Status" />
                   </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All Status</SelectItem>
-                    <SelectItem value="denial">Denials Only</SelectItem>
-                    <SelectItem value="non-denial">Non-Denials</SelectItem>
+                  <SelectContent className="cursor-pointer">
+                    <SelectItem className="cursor-pointer" value="all">All Status</SelectItem>
+                    <SelectItem className="cursor-pointer" value="denial">Denials Only</SelectItem>
+                    <SelectItem className="cursor-pointer" value="non-denial">Non-Denials</SelectItem>
                   </SelectContent>
                 </Select>
-              </div>
-
+              </div>  
               {linksLoading ? (
                 <div className="flex justify-center py-8">
                   <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
@@ -686,7 +697,12 @@ export default function CarcRarcPage() {
                           <div className="flex items-center justify-between gap-4">
                             <div className="flex items-center gap-3 flex-1 min-w-0">
                               <CollapsibleTrigger asChild>
-                                <Button variant="ghost" size="sm" className="p-1 h-auto" data-testid={`button-expand-${linkKey}`}>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="p-1 h-auto cursor-pointer"
+                                  data-testid={`button-expand-${linkKey}`}
+                                >
                                   {isExpanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
                                 </Button>
                               </CollapsibleTrigger>
@@ -736,6 +752,7 @@ export default function CarcRarcPage() {
                                 onClick={() => handleGenerateAiActions(link)}
                                 disabled={isAiLoading}
                                 data-testid={`button-ai-${linkKey}`}
+                                className="cursor-pointer"
                               >
                                 {isAiLoading ? (
                                   <Loader2 className="h-4 w-4 mr-1 animate-spin" />
@@ -752,6 +769,7 @@ export default function CarcRarcPage() {
                                   setActionDialogOpen(true);
                                 }}
                                 data-testid={`button-add-action-${linkKey}`}
+                                className="cursor-pointer"
                               >
                                 <Plus className="h-4 w-4 mr-1" />
                                 Add
@@ -862,8 +880,8 @@ export default function CarcRarcPage() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setCarcDialogOpen(false)}>Cancel</Button>
-            <Button onClick={handleCarcSubmit} data-testid="button-save-carc">
+            <Button variant="outline" onClick={() => setCarcDialogOpen(false)} className="cursor-pointer">Cancel</Button>
+            <Button onClick={handleCarcSubmit} data-testid="button-save-carc" className="cursor-pointer">
               {editingCarc ? "Update" : "Create"}
             </Button>
           </DialogFooter>
@@ -920,8 +938,8 @@ export default function CarcRarcPage() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setRarcDialogOpen(false)}>Cancel</Button>
-            <Button onClick={handleRarcSubmit} data-testid="button-save-rarc">
+            <Button variant="outline" onClick={() => setRarcDialogOpen(false)} className="cursor-pointer">Cancel</Button>
+            <Button onClick={handleRarcSubmit} data-testid="button-save-rarc" className="cursor-pointer">
               {editingRarc ? "Update" : "Create"}
             </Button>
           </DialogFooter>
@@ -939,8 +957,8 @@ export default function CarcRarcPage() {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={handleDelete} className="bg-destructive text-destructive-foreground">
+            <AlertDialogCancel className="cursor-pointer">Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={handleDelete} className="bg-destructive text-destructive-foreground cursor-pointer">
               Delete
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -978,7 +996,7 @@ export default function CarcRarcPage() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setActionDialogOpen(false)}>Cancel</Button>
+            <Button variant="outline" onClick={() => setActionDialogOpen(false)} className="cursor-pointer">Cancel</Button>
             <Button 
               onClick={() => {
                 if (selectedCarcRarc) {
@@ -991,6 +1009,7 @@ export default function CarcRarcPage() {
                 }
               }}
               data-testid="button-save-action"
+              className="cursor-pointer"
             >
               Create Action
             </Button>

@@ -280,7 +280,11 @@ export default function DenialRulesPage() {
             Configure which CARC+RARC combinations should be classified as denials
           </p>
         </div>
-        <Button onClick={() => { resetForm(); setDialogOpen(true); }} data-testid="button-add-rule">
+        <Button
+          onClick={() => { resetForm(); setDialogOpen(true); }}
+          data-testid="button-add-rule"
+          className="cursor-pointer"
+        >
           <Plus className="mr-2 h-4 w-4" />
           Add Rule
         </Button>
@@ -339,7 +343,7 @@ export default function DenialRulesPage() {
                 <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
                 <Input
                   placeholder="Search CARC, RARC, notes..."
-                  className="pl-9"
+                  className="pl-9 cursor-pointer"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   data-testid="input-search"
@@ -352,26 +356,26 @@ export default function DenialRulesPage() {
                 value={filterDenialOnly === null ? "all" : filterDenialOnly ? "denial" : "non-denial"}
                 onValueChange={(v) => setFilterDenialOnly(v === "all" ? null : v === "denial")}
               >
-                <SelectTrigger data-testid="select-denial-filter">
+                <SelectTrigger data-testid="select-denial-filter" className="cursor-pointer">
                   <SelectValue placeholder="All" />
                 </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Rules</SelectItem>
-                  <SelectItem value="denial">Denials Only</SelectItem>
-                  <SelectItem value="non-denial">Non-Denials Only</SelectItem>
+                <SelectContent className="cursor-pointer">
+                  <SelectItem className="cursor-pointer" value="all">All Rules</SelectItem>
+                  <SelectItem className="cursor-pointer" value="denial">Denials Only</SelectItem>
+                  <SelectItem className="cursor-pointer" value="non-denial">Non-Denials Only</SelectItem>
                 </SelectContent>
               </Select>
             </div>
             <div>
               <Label>Category</Label>
               <Select value={filterCategory || "_all"} onValueChange={(v) => setFilterCategory(v === "_all" ? "" : v)}>
-                <SelectTrigger data-testid="select-category-filter">
+                <SelectTrigger data-testid="select-category-filter" className="cursor-pointer">
                   <SelectValue placeholder="All Categories" />
                 </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="_all">All Categories</SelectItem>
+                <SelectContent className="cursor-pointer">
+                  <SelectItem className="cursor-pointer" value="_all">All Categories</SelectItem>
                   {CATEGORIES.map(cat => (
-                    <SelectItem key={cat} value={cat}>{cat}</SelectItem>
+                    <SelectItem className="cursor-pointer" key={cat} value={cat}>{cat}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
@@ -385,6 +389,7 @@ export default function DenialRulesPage() {
                   setFilterCategory("");
                 }}
                 data-testid="button-clear-filters"
+                className="cursor-pointer"
               >
                 Clear Filters
               </Button>
@@ -513,6 +518,7 @@ export default function DenialRulesPage() {
                             size="icon"
                             onClick={() => openEdit(rule)}
                             data-testid={`button-edit-${rule.id}`}
+                            className="cursor-pointer"
                           >
                             <Pencil className="h-4 w-4" />
                           </Button>
@@ -524,6 +530,7 @@ export default function DenialRulesPage() {
                               setDeleteConfirmOpen(true);
                             }}
                             data-testid={`button-delete-${rule.id}`}
+                            className="cursor-pointer"
                           >
                             <Trash2 className="h-4 w-4 text-destructive" />
                           </Button>
@@ -556,12 +563,12 @@ export default function DenialRulesPage() {
                   onValueChange={(v) => setRuleForm({ ...ruleForm, carcCode: v })}
                   disabled={!!editingRule}
                 >
-                  <SelectTrigger data-testid="select-carc">
+                  <SelectTrigger data-testid="select-carc" className="cursor-pointer">
                     <SelectValue placeholder="Select CARC" />
                   </SelectTrigger>
-                  <SelectContent className="max-h-[300px]">
+                  <SelectContent className="max-h-[300px] cursor-pointer">
                     {carcs.map(c => (
-                      <SelectItem key={c.carcCode} value={c.carcCode}>
+                      <SelectItem className="cursor-pointer" key={c.carcCode} value={c.carcCode}>
                         <span className="font-mono">{c.carcCode}</span>
                         <span className="text-muted-foreground ml-2 text-xs truncate max-w-[200px]">
                           {c.description.substring(0, 50)}...
@@ -577,13 +584,13 @@ export default function DenialRulesPage() {
                   value={ruleForm.rarcCode || "_any"}
                   onValueChange={(v) => setRuleForm({ ...ruleForm, rarcCode: v === "_any" ? "" : v })}
                 >
-                  <SelectTrigger data-testid="select-rarc">
+                  <SelectTrigger data-testid="select-rarc" className="cursor-pointer">
                     <SelectValue placeholder="Any RARC" />
                   </SelectTrigger>
-                  <SelectContent className="max-h-[300px]">
-                    <SelectItem value="_any">Any RARC</SelectItem>
+                  <SelectContent className="max-h-[300px] cursor-pointer">
+                    <SelectItem className="cursor-pointer" value="_any">Any RARC</SelectItem>
                     {rarcs.map(r => (
-                      <SelectItem key={r.rarcCode} value={r.rarcCode}>
+                      <SelectItem className="cursor-pointer" key={r.rarcCode} value={r.rarcCode}>
                         <span className="font-mono">{r.rarcCode}</span>
                         <span className="text-muted-foreground ml-2 text-xs truncate max-w-[200px]">
                           {r.description.substring(0, 50)}...
@@ -602,13 +609,13 @@ export default function DenialRulesPage() {
                   value={ruleForm.groupCode || "_none"}
                   onValueChange={(v) => setRuleForm({ ...ruleForm, groupCode: v === "_none" ? "" : v })}
                 >
-                  <SelectTrigger data-testid="select-group">
+                  <SelectTrigger data-testid="select-group" className="cursor-pointer">
                     <SelectValue placeholder="Select Group" />
                   </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="_none">None</SelectItem>
+                  <SelectContent className="cursor-pointer">
+                    <SelectItem className="cursor-pointer" value="_none">None</SelectItem>
                     {GROUP_CODES.map(g => (
-                      <SelectItem key={g.code} value={g.code}>
+                      <SelectItem className="cursor-pointer" key={g.code} value={g.code}>
                         <span className="font-mono">{g.code}</span>
                         <span className="text-muted-foreground ml-2 text-xs">- {g.label}</span>
                       </SelectItem>
@@ -622,13 +629,13 @@ export default function DenialRulesPage() {
                   value={ruleForm.category || "_none"}
                   onValueChange={(v) => setRuleForm({ ...ruleForm, category: v === "_none" ? "" : v })}
                 >
-                  <SelectTrigger data-testid="select-category">
+                  <SelectTrigger data-testid="select-category" className="cursor-pointer">
                     <SelectValue placeholder="Select Category" />
                   </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="_none">None</SelectItem>
+                  <SelectContent className="cursor-pointer">
+                    <SelectItem className="cursor-pointer" value="_none">None</SelectItem>
                     {CATEGORIES.map(cat => (
-                      <SelectItem key={cat} value={cat}>{cat}</SelectItem>
+                      <SelectItem className="cursor-pointer" key={cat} value={cat}>{cat}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
@@ -682,13 +689,18 @@ export default function DenialRulesPage() {
             )}
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => { setDialogOpen(false); resetForm(); }}>
+            <Button
+              variant="outline"
+              onClick={() => { setDialogOpen(false); resetForm(); }}
+              className="cursor-pointer"
+            >
               Cancel
             </Button>
             <Button
               onClick={handleSubmit}
               disabled={createRuleMutation.isPending || updateRuleMutation.isPending}
               data-testid="button-save-rule"
+              className="cursor-pointer"
             >
               {(createRuleMutation.isPending || updateRuleMutation.isPending) ? "Saving..." : "Save Rule"}
             </Button>
@@ -708,10 +720,10 @@ export default function DenialRulesPage() {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel className="cursor-pointer">Cancel</AlertDialogCancel>
             <AlertDialogAction
               onClick={handleDelete}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90 cursor-pointer"
               data-testid="button-confirm-delete"
             >
               Delete

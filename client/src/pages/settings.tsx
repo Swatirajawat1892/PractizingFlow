@@ -223,10 +223,10 @@ export default function SettingsPage() {
 
       <Tabs defaultValue="general" className="space-y-4">
         <TabsList>
-          <TabsTrigger value="general" className="gap-2" data-testid="tab-general"><User className="h-4 w-4" /> General</TabsTrigger>
-          <TabsTrigger value="llm" className="gap-2" data-testid="tab-llm"><Bot className="h-4 w-4" /> LLM Integration</TabsTrigger>
-          <TabsTrigger value="security" className="gap-2" data-testid="tab-security"><Lock className="h-4 w-4" /> Security</TabsTrigger>
-          <TabsTrigger value="notifications" className="gap-2" data-testid="tab-notifications"><Bell className="h-4 w-4" /> Notifications</TabsTrigger>
+          <TabsTrigger value="general" className="gap-2 cursor-pointer" data-testid="tab-general"><User className="h-4 w-4" /> General</TabsTrigger>
+          <TabsTrigger value="llm" className="gap-2 cursor-pointer" data-testid="tab-llm"><Bot className="h-4 w-4" /> LLM Integration</TabsTrigger>
+          <TabsTrigger value="security" className="gap-2 cursor-pointer" data-testid="tab-security"><Lock className="h-4 w-4" /> Security</TabsTrigger>
+          <TabsTrigger value="notifications" className="gap-2 cursor-pointer" data-testid="tab-notifications"><Bell className="h-4 w-4" /> Notifications</TabsTrigger>
         </TabsList>
 
         <TabsContent value="general" className="space-y-4">

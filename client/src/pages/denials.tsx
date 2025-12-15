@@ -297,12 +297,12 @@ export default function DenialsPage() {
 
             <Popover>
               <PopoverTrigger asChild>
-                <Button variant="outline" className="w-full justify-start text-left font-normal" data-testid="button-from-date">
-                  <Calendar className="mr-2 h-4 w-4" />
+                <Button variant="outline" className="w-full justify-start text-left font-normal cursor-pointer" data-testid="button-from-date">
+                  <Calendar className="mr-2 h-4 w-4 cursor-pointer" />
                   {filters.fromDate ? format(filters.fromDate, "PP") : "From Date"}
                 </Button>
               </PopoverTrigger>
-              <PopoverContent className="w-auto p-0">
+              <PopoverContent className="w-auto p-0 cursor-pointer">
                 <CalendarComponent
                   mode="single"
                   selected={filters.fromDate}
@@ -314,12 +314,12 @@ export default function DenialsPage() {
 
             <Popover>
               <PopoverTrigger asChild>
-                <Button variant="outline" className="w-full justify-start text-left font-normal" data-testid="button-to-date">
+                <Button variant="outline" className="w-full justify-start text-left font-normal cursor-pointer" data-testid="button-to-date">
                   <Calendar className="mr-2 h-4 w-4" />
                   {filters.toDate ? format(filters.toDate, "PP") : "To Date"}
                 </Button>
               </PopoverTrigger>
-              <PopoverContent className="w-auto p-0">
+              <PopoverContent className="w-auto p-0 cursor-pointer">
                 <CalendarComponent
                   mode="single"
                   selected={filters.toDate}
@@ -330,25 +330,25 @@ export default function DenialsPage() {
             </Popover>
 
             <Select value={filters.payer} onValueChange={(v) => setFilters({ ...filters, payer: v === "all" ? "" : v })}>
-              <SelectTrigger data-testid="select-payer">
+              <SelectTrigger data-testid="select-payer" className="cursor-pointer">
                 <SelectValue placeholder="All Payers" />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent >
                 <SelectItem value="all">All Payers</SelectItem>
                 {payers?.map((p) => (
-                  <SelectItem key={p} value={p}>{p}</SelectItem>
+                  <SelectItem className="cursor-pointer" key={p} value={p}>{p}</SelectItem>
                 ))}
               </SelectContent>
             </Select>
 
             <Select value={filters.status} onValueChange={(v) => setFilters({ ...filters, status: v === "all" ? "" : v })}>
-              <SelectTrigger data-testid="select-status">
+              <SelectTrigger data-testid="select-status" className="cursor-pointer">
                 <SelectValue placeholder="All Statuses" />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All Statuses</SelectItem>
                 {STATUS_OPTIONS.map((s) => (
-                  <SelectItem key={s} value={s}>{s}</SelectItem>
+                  <SelectItem className="cursor-pointer" key={s} value={s}>{s}</SelectItem>
                 ))}
               </SelectContent>
             </Select>
@@ -356,25 +356,25 @@ export default function DenialsPage() {
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
             <Select value={filters.severity} onValueChange={(v) => setFilters({ ...filters, severity: v === "all" ? "" : v })}>
-              <SelectTrigger data-testid="select-severity">
+              <SelectTrigger data-testid="select-severity" className="cursor-pointer">
                 <SelectValue placeholder="All Severities" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All Severities</SelectItem>
+                <SelectItem className="cursor-pointer" value="all">All Severities</SelectItem>
                 {SEVERITY_OPTIONS.map((s) => (
-                  <SelectItem key={s} value={s}>{s}</SelectItem>
+                  <SelectItem className="cursor-pointer" key={s} value={s}>{s}</SelectItem>
                 ))}
               </SelectContent>
             </Select>
 
             <Select value={filters.carcCode} onValueChange={(v) => setFilters({ ...filters, carcCode: v === "all" ? "" : v })}>
-              <SelectTrigger data-testid="select-carc">
+              <SelectTrigger data-testid="select-carc" className="cursor-pointer">
                 <SelectValue placeholder="CARC Code" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All CARC Codes</SelectItem>
+                <SelectItem className="cursor-pointer" value="all">All CARC Codes</SelectItem>
                 {carcs?.map((c) => (
-                  <SelectItem key={c.carcCode} value={c.carcCode}>
+                  <SelectItem className="cursor-pointer" key={c.carcCode} value={c.carcCode}>
                     {c.carcCode} - {c.description?.substring(0, 30)}
                   </SelectItem>
                 ))}
@@ -382,13 +382,13 @@ export default function DenialsPage() {
             </Select>
 
             <Select value={filters.rarcCode} onValueChange={(v) => setFilters({ ...filters, rarcCode: v === "all" ? "" : v })}>
-              <SelectTrigger data-testid="select-rarc">
+              <SelectTrigger data-testid="select-rarc" className="cursor-pointer">
                 <SelectValue placeholder="RARC Code" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All RARC Codes</SelectItem>
+                <SelectItem className="cursor-pointer" value="all">All RARC Codes</SelectItem>
                 {rarcs?.map((r) => (
-                  <SelectItem key={r.rarcCode} value={r.rarcCode}>
+                  <SelectItem className="cursor-pointer" key={r.rarcCode} value={r.rarcCode}>
                     {r.rarcCode} - {r.description?.substring(0, 30)}
                   </SelectItem>
                 ))}
@@ -423,11 +423,11 @@ export default function DenialsPage() {
           </div>
 
           <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={handleClearFilters} data-testid="button-clear-filters">
+            <Button variant="outline" className="cursor-pointer" onClick={handleClearFilters} data-testid="button-clear-filters">
               <X className="mr-2 h-4 w-4" />
               Clear Filters
             </Button>
-            <Button onClick={handleApplyFilters} data-testid="button-apply-filters">
+            <Button className="cursor-pointer" onClick={handleApplyFilters} data-testid="button-apply-filters">
               Apply Filters
             </Button>
           </div>
@@ -504,7 +504,7 @@ export default function DenialsPage() {
                       <TableCell>
                         <div className="flex items-center gap-1">
                           <Link href={`/charges/${d.Id}`}>
-                            <Button variant="ghost" size="sm" data-testid={`button-view-${d.Id}`}>
+                            <Button variant="ghost" size="sm" data-testid={`button-view-${d.Id}`} className="cursor-pointer">
                               <Eye className="h-4 w-4 mr-1" />
                               View
                             </Button>
@@ -519,6 +519,7 @@ export default function DenialsPage() {
                             disabled={!(denial as any).ReasonCode1}
                             title={(denial as any).ReasonCode1 ? "Get AI recommendations" : "No CARC code available"}
                             data-testid={`button-ai-${d.Id}`}
+                            className="cursor-pointer"
                           >
                             <Bot className="h-4 w-4" />
                           </Button>
