@@ -41,23 +41,23 @@ export function AiAssistantDialog({
 
   const generateMutation = useMutation({
     mutationFn: async (skipCache: boolean = false) => {
-      if (!charge?.reasonCode1) {
+      if (!(charge as any)?.ReasonCode1) {
         throw new Error("No CARC code available for this denial");
       }
 
       const res = await apiRequest("POST", "/api/llm/generate-actions", {
-        carcCode: charge.reasonCode1,
-        rarcCode: charge.remarkCode1 || undefined,
+        carcCode: (charge as any).ReasonCode1,
+        rarcCode: (charge as any).RemarkCode1 || undefined,
         carcDescription: carcDescription,
         rarcDescription: rarcDescription,
-        cptCode: charge.cptCode,
-        cptDescription: charge.description,
-        icdCodes: [charge.icd1, charge.icd2, charge.icd3, charge.icd4].filter(Boolean),
-        modifiers: [charge.mod1, charge.mod2].filter(Boolean),
-        placeOfService: charge.pos,
-        chargeAmount: charge.chargeAmount?.toString(),
-        denialAmount: charge.denialAmount?.toString(),
-        payerName: charge.insuranceCompanyName,
+        cptCode: (charge as any).CptCode,
+        cptDescription: (charge as any).Description,
+        icdCodes: [(charge as any).ICD1, (charge as any).ICD2, (charge as any).ICD3, (charge as any).ICD4].filter(Boolean),
+        modifiers: [(charge as any).Mod1, (charge as any).Mod2].filter(Boolean),
+        placeOfService: (charge as any).POS,
+        chargeAmount: (charge as any).ChargeAmount?.toString(),
+        denialAmount: (charge as any).DenialAmount?.toString(),
+        payerName: (charge as any).InsuranceCompanyName,
         skipCache,
       });
 
@@ -123,34 +123,36 @@ export function AiAssistantDialog({
         </DialogHeader>
 
         {/* Denial Context Summary */}
-        {charge && (
+        {charge && (() => {
+          const c = charge as any;
+          return (
           <div className="bg-muted/50 rounded-lg p-4 space-y-2">
             <div className="flex flex-wrap gap-2">
-              {charge.reasonCode1 && (
+              {c.ReasonCode1 && (
                 <Badge variant="secondary" className="font-mono">
-                  CARC: {charge.reasonCode1}
+                  CARC: {c.ReasonCode1}
                 </Badge>
               )}
-              {charge.remarkCode1 && (
+              {c.RemarkCode1 && (
                 <Badge variant="outline" className="font-mono">
-                  RARC: {charge.remarkCode1}
+                  RARC: {c.RemarkCode1}
                 </Badge>
               )}
-              {charge.cptCode && (
+              {c.CptCode && (
                 <Badge variant="outline" className="font-mono">
-                  CPT: {charge.cptCode}
+                  CPT: {c.CptCode}
                 </Badge>
               )}
-              {charge.pos && (
+              {c.POS && (
                 <Badge variant="outline" className="font-mono">
-                  POS: {charge.pos}
+                  POS: {c.POS}
                 </Badge>
               )}
             </div>
-            {(charge.icd1 || charge.icd2 || charge.icd3 || charge.icd4) && (
+            {(c.ICD1 || c.ICD2 || c.ICD3 || c.ICD4) && (
               <div className="flex items-center gap-2 text-sm text-muted-foreground">
                 <span>ICD:</span>
-                {[charge.icd1, charge.icd2, charge.icd3, charge.icd4]
+                {[c.ICD1, c.ICD2, c.ICD3, c.ICD4]
                   .filter(Boolean)
                   .map((icd, i) => (
                     <Badge key={i} variant="outline" className="font-mono text-xs">
@@ -159,10 +161,10 @@ export function AiAssistantDialog({
                   ))}
               </div>
             )}
-            {(charge.mod1 || charge.mod2) && (
+            {(c.Mod1 || c.Mod2) && (
               <div className="flex items-center gap-2 text-sm text-muted-foreground">
                 <span>Modifiers:</span>
-                {[charge.mod1, charge.mod2].filter(Boolean).map((mod, i) => (
+                {[c.Mod1, c.Mod2].filter(Boolean).map((mod, i) => (
                   <Badge key={i} variant="outline" className="font-mono text-xs">
                     {mod}
                   </Badge>
@@ -170,17 +172,17 @@ export function AiAssistantDialog({
               </div>
             )}
             <div className="flex items-center gap-4 text-sm text-muted-foreground">
-              {charge.insuranceCompanyName && (
+              {c.InsuranceCompanyName && (
                 <span>Payer: {charge.insuranceCompanyName}</span>
               )}
-              {charge.denialAmount && (
+              {c.DenialAmount && (
                 <span className="text-red-600 font-medium">
-                  Denial: ${parseFloat(charge.denialAmount.toString()).toLocaleString()}
+                  Denial: ${parseFloat(c.DenialAmount.toString()).toLocaleString()}
                 </span>
               )}
             </div>
           </div>
-        )}
+        )})()}
 
         {/* Response Area */}
         <div className="flex-1 min-h-[200px]">
@@ -192,13 +194,13 @@ export function AiAssistantDialog({
               </p>
               <Button
                 onClick={() => generateMutation.mutate(false)}
-                disabled={!charge?.reasonCode1}
+                disabled={!(charge as any)?.ReasonCode1}
                 data-testid="button-generate-ai"
               >
                 <Bot className="mr-2 h-4 w-4" />
                 Generate Recommendations
               </Button>
-              {!charge?.reasonCode1 && (
+              {!(charge as any)?.ReasonCode1 && (
                 <p className="text-sm text-destructive mt-2 flex items-center gap-1">
                   <AlertCircle className="h-4 w-4" />
                   No CARC code available for this denial

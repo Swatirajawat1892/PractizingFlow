@@ -11,10 +11,17 @@ export default function Dashboard() {
   });
 
   // Calculate stats
-  const totalCharges = data.reduce((sum, item) => sum + Number(item.chargeAmount || 0), 0);
-  const totalDenials = data.reduce((sum, item) => sum + Number(item.denialAmount || 0), 0);
+  // API now returns raw Prisma / SQL-style keys (e.g. ChargeAmount, DenialAmount, Denial)
+  const totalCharges = data.reduce(
+    (sum, item: ChargeReportData) => sum + Number((item as any).ChargeAmount ?? 0),
+    0,
+  );
+  const totalDenials = data.reduce(
+    (sum, item: ChargeReportData) => sum + Number((item as any).DenialAmount ?? 0),
+    0,
+  );
   const denialRate = totalCharges > 0 ? (totalDenials / totalCharges) * 100 : 0;
-  const deniedCount = data.filter(d => d.denial === "Yes").length;
+  const deniedCount = data.filter((d: ChargeReportData) => (d as any).Denial === "Yes").length;
 
   if (isLoading) {
     return (

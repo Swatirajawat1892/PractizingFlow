@@ -21,23 +21,28 @@ interface EditChargeDialogProps {
 export function EditChargeDialog({ charge, open, onOpenChange }: EditChargeDialogProps) {
     const { toast } = useToast();
     const queryClient = useQueryClient();
-    const [reasonCode, setReasonCode] = useState(charge?.reasonCode1 || "");
-    const [denialStatus, setDenialStatus] = useState(charge?.denial || "No");
-    const [note, setNote] = useState(charge?.chargeNote || "");
+    const [reasonCode, setReasonCode] = useState((charge as any)?.ReasonCode1 || "");
+    const [denialStatus, setDenialStatus] = useState((charge as any)?.Denial || "No");
+    const [note, setNote] = useState((charge as any)?.ChargeNote || "");
 
     // Reset state when charge changes
     useEffect(() => {
         if (charge) {
-            setReasonCode(charge.reasonCode1 || "");
-            setDenialStatus(charge.denial || "No");
-            setNote(charge.chargeNote || "");
+            const c = charge as any;
+            setReasonCode(c.ReasonCode1 || "");
+            setDenialStatus(c.Denial || "No");
+            setNote(c.ChargeNote || "");
         }
     }, [charge]);
 
     const mutation = useMutation({
         mutationFn: async (data: Partial<ChargeReportData>) => {
             if (!charge) return;
-            const res = await apiRequest("PATCH", `/api/charges/${charge.id}`, data);
+            const id = (charge as any).Id;
+            if (id == null) {
+                throw new Error("Missing charge Id for update");
+            }
+            const res = await apiRequest("PATCH", `/api/charges/${id}`, data);
             return res.json();
         },
         onSuccess: () => {
@@ -60,10 +65,10 @@ export function EditChargeDialog({ charge, open, onOpenChange }: EditChargeDialo
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
         mutation.mutate({
-            reasonCode1: reasonCode,
-            denial: denialStatus,
-            chargeNote: note,
-            chargeNoteDate: new Date(),
+            ReasonCode1: reasonCode,
+            Denial: denialStatus,
+            ChargeNote: note,
+            ChargeNoteDate: new Date(),
         });
     };
 
@@ -73,7 +78,7 @@ export function EditChargeDialog({ charge, open, onOpenChange }: EditChargeDialo
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent className="sm:max-w-[425px]">
                 <DialogHeader>
-                    <DialogTitle>Edit Charge #{charge.id}</DialogTitle>
+                    <DialogTitle>Edit Charge #{(charge as any).Id}</DialogTitle>
                     <DialogDescription>
                         Update denial status and reason codes for this charge.
                     </DialogDescription>

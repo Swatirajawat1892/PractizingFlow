@@ -136,10 +136,10 @@ export default function ChargeDetailsPage() {
   }
 
   const { data: denialActions, isLoading: actionsLoading, refetch: refetchActions } = useQuery<DenialActionsResponse>({
-    queryKey: ["/api/denial-actions", charge?.reasonCode1, charge?.remarkCode1],
+    queryKey: ["/api/denial-actions", (charge as any)?.ReasonCode1, (charge as any)?.RemarkCode1],
     queryFn: async () => {
-      const carcCode = charge?.reasonCode1;
-      const rarcCode = charge?.remarkCode1;
+      const carcCode = (charge as any)?.ReasonCode1;
+      const rarcCode = (charge as any)?.RemarkCode1;
       if (!carcCode) throw new Error("No CARC code");
       const res = await fetch(`/api/denial-actions/${carcCode}/${rarcCode || "none"}`, {
         credentials: "include",
@@ -147,7 +147,7 @@ export default function ChargeDetailsPage() {
       if (!res.ok) throw new Error("Failed to fetch actions");
       return res.json();
     },
-    enabled: !!charge?.reasonCode1 && charge?.denial === "Yes",
+    enabled: !!(charge as any)?.ReasonCode1 && (charge as any)?.Denial === "Yes",
   });
 
   // State for AI-generated recommendations
@@ -170,18 +170,18 @@ export default function ChargeDetailsPage() {
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
-          carcCode: charge?.reasonCode1,
-          rarcCode: charge?.remarkCode1,
+          carcCode: (charge as any)?.ReasonCode1,
+          rarcCode: (charge as any)?.RemarkCode1,
           carcDescription: denialActions?.carcInfo?.description,
           rarcDescription: denialActions?.rarcInfo?.description,
-          cptCode: charge?.cptCode,
-          cptDescription: charge?.description,
-          icdCodes: [charge?.icd1, charge?.icd2, charge?.icd3, charge?.icd4].filter(Boolean),
-          modifiers: [charge?.mod1, charge?.mod2].filter(Boolean),
-          placeOfService: charge?.pos,
-          chargeAmount: charge?.chargeAmount?.toString(),
-          denialAmount: charge?.denialAmount?.toString(),
-          payerName: charge?.insuranceCompanyName,
+          cptCode: (charge as any)?.CptCode,
+          cptDescription: (charge as any)?.Description,
+          icdCodes: [(charge as any)?.ICD1, (charge as any)?.ICD2, (charge as any)?.ICD3, (charge as any)?.ICD4].filter(Boolean),
+          modifiers: [(charge as any)?.Mod1, (charge as any)?.Mod2].filter(Boolean),
+          placeOfService: (charge as any)?.POS,
+          chargeAmount: (charge as any)?.ChargeAmount?.toString(),
+          denialAmount: (charge as any)?.DenialAmount?.toString(),
+          payerName: (charge as any)?.InsuranceCompanyName,
           skipCache,
         }),
       });
@@ -241,10 +241,10 @@ export default function ChargeDetailsPage() {
   });
 
   const updateNoteMutation = useMutation({
-    mutationFn: async (data: { chargeNote: string; noteCategoryName: string }) => {
+    mutationFn: async (data: { ChargeNote: string; NoteCategoryName: string }) => {
       const response = await apiRequest("PATCH", `/api/charges/${chargeId}`, {
         ...data,
-        chargeNoteDate: new Date().toISOString(),
+        ChargeNoteDate: new Date().toISOString(),
       });
       return response.json();
     },
@@ -266,21 +266,31 @@ export default function ChargeDetailsPage() {
 
   const openEditDialog = () => {
     if (charge) {
+      const c = charge as any;
       setEditFormData({
-        patientName: charge.patientName || "",
-        firstName: charge.firstName || "",
-        lastName: charge.lastName || "",
-        claimStatus: charge.claimStatus || "",
-        assignedTo: charge.assignedTo || "",
-        reviewNeeded: charge.reviewNeeded || false,
-        reviewComments: charge.reviewComments || "",
+        patientName: c.PatientName || "",
+        firstName: c.FirstName || "",
+        lastName: c.LastName || "",
+        claimStatus: c.ClaimStatus || "",
+        assignedTo: c.AssignedTo || "",
+        reviewNeeded: c.ReviewNeeded || false,
+        reviewComments: c.ReviewComments || "",
       });
       setEditDialogOpen(true);
     }
   };
 
   const handleEditSubmit = () => {
-    updateChargeMutation.mutate(editFormData);
+    // Map camelCase form fields to raw Prisma field names
+    updateChargeMutation.mutate({
+      PatientName: editFormData.patientName,
+      FirstName: editFormData.firstName,
+      LastName: editFormData.lastName,
+      ClaimStatus: editFormData.claimStatus,
+      AssignedTo: editFormData.assignedTo,
+      ReviewNeeded: editFormData.reviewNeeded,
+      ReviewComments: editFormData.reviewComments,
+    } as any);
   };
 
   const handleSaveNote = () => {
@@ -292,7 +302,10 @@ export default function ChargeDetailsPage() {
       });
       return;
     }
-    updateNoteMutation.mutate(noteFormData);
+    updateNoteMutation.mutate({
+      ChargeNote: noteFormData.chargeNote,
+      NoteCategoryName: noteFormData.noteCategoryName,
+    });
   };
 
   if (isLoading) {
@@ -326,12 +339,31 @@ export default function ChargeDetailsPage() {
     );
   }
 
-  const isDenied = charge.denial === "Yes";
+  const c = charge as any;
+  const isDenied = c.Denial === "Yes";
 
   const handleAction = (action: string) => {
+    if (action === "Print") {
+      if (typeof window !== "undefined") {
+        window.print();
+      }
+      return;
+    }
+
+    if (action === "Resubmit Appeal") {
+      // Mirror the behavior from the Charges list page:
+      // flag the charge for review and keep it marked as denied.
+      updateChargeMutation.mutate({
+        ReviewNeeded: true,
+        ReviewComments: `Appeal resubmitted on ${new Date().toLocaleDateString()}`,
+        Denial: "Yes",
+      } as any);
+      return;
+    }
+
     toast({
       title: `${action} initiated`,
-      description: `Action "${action}" for charge #${charge.id} has been initiated.`,
+      description: `Action "${action}" for charge #${c.Id} has been initiated.`,
     });
   };
 
@@ -341,7 +373,7 @@ export default function ChargeDetailsPage() {
       <Dialog open={editDialogOpen} onOpenChange={setEditDialogOpen}>
         <DialogContent className="sm:max-w-[500px]" data-testid="dialog-edit-charge">
           <DialogHeader>
-            <DialogTitle>Edit Charge #{charge.id}</DialogTitle>
+            <DialogTitle>Edit Charge #{c.Id}</DialogTitle>
             <DialogDescription>
               Make changes to the charge record. Click save when you're done.
             </DialogDescription>
@@ -407,7 +439,9 @@ export default function ChargeDetailsPage() {
               <Checkbox
                 id="reviewNeeded"
                 checked={editFormData.reviewNeeded}
-                onCheckedChange={(checked) => setEditFormData({ ...editFormData, reviewNeeded: checked === true })}
+                onCheckedChange={(checked) =>
+                  setEditFormData({ ...editFormData, reviewNeeded: checked === true })
+                }
                 data-testid="checkbox-review-needed"
               />
               <Label htmlFor="reviewNeeded" className="text-sm font-normal cursor-pointer">
@@ -450,13 +484,13 @@ export default function ChargeDetailsPage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-4">
           <Link href="/charges">
-            <Button variant="ghost" size="icon" className="h-9 w-9" data-testid="button-back">
+            <Button variant="ghost" size="icon" className="h-9 w-9 cursor-pointer" data-testid="button-back">
               <ArrowLeft className="h-4 w-4" />
             </Button>
           </Link>
           <div>
             <div className="flex items-center gap-3">
-              <h2 className="text-2xl font-bold tracking-tight" data-testid="text-charge-id">Charge #{charge.id}</h2>
+              <h2 className="text-2xl font-bold tracking-tight" data-testid="text-charge-id">Charge #{c.Id}</h2>
               {isDenied ? (
                 <Badge variant="destructive" className="bg-red-100 text-red-700 border-red-200" data-testid="badge-denied">
                   <AlertCircle className="h-3 w-3 mr-1" />
@@ -468,26 +502,26 @@ export default function ChargeDetailsPage() {
                   Paid
                 </Badge>
               )}
-              {charge.claimStatus && (
-                <Badge variant="outline" data-testid="badge-claim-status">{charge.claimStatus}</Badge>
+              {c.ClaimStatus && (
+                <Badge variant="outline" data-testid="badge-claim-status">{c.ClaimStatus}</Badge>
               )}
             </div>
             <p className="text-muted-foreground mt-1" data-testid="text-charge-summary">
-              {charge.patientName} • DOS: {charge.dosDate} • CPT: {charge.cptCode}
+              {c.PatientName} • DOS: {c.DosDate} • CPT: {c.CptCode}
             </p>
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => handleAction("Print")} className="gap-2" data-testid="button-print">
+          <Button variant="outline" size="sm" onClick={() => handleAction("Print")} className="gap-2 cursor-pointer" data-testid="button-print">
             <Printer className="h-4 w-4" />
             Print
           </Button>
-          <Button variant="outline" size="sm" onClick={openEditDialog} className="gap-2" data-testid="button-edit">
+          <Button variant="outline" size="sm" onClick={openEditDialog} className="gap-2 cursor-pointer" data-testid="button-edit">
             <FileEdit className="h-4 w-4" />
             Edit
           </Button>
           {isDenied && (
-            <Button size="sm" onClick={() => handleAction("Resubmit Appeal")} className="gap-2" data-testid="button-resubmit">
+            <Button size="sm" onClick={() => handleAction("Resubmit Appeal")} className="gap-2 cursor-pointer" data-testid="button-resubmit">
               <Send className="h-4 w-4" />
               Resubmit Appeal
             </Button>
@@ -516,18 +550,18 @@ export default function ChargeDetailsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-2 gap-4">
-                <DetailRow label="Patient Name" value={charge.patientName} />
-                <DetailRow label="Patient ID" value={charge.patientId} />
-                <DetailRow label="First Name" value={charge.firstName} />
-                <DetailRow label="Last Name" value={charge.lastName} />
-                <DetailRow label="Date of Birth" value={charge.dob} />
-                <DetailRow label="Patient UID" value={charge.patientUId} />
-                <DetailRow label="Phone" value={charge.patientPhone} />
-                <DetailRow label="SSN" value={charge.patientSsn ? "***-**-" + charge.patientSsn.slice(-4) : null} />
-                <DetailRow label="Account Number" value={charge.patientAccountNumber} />
-                <DetailRow label="Account # (Secondary)" value={charge.patientAccountNumberSecondary} />
-                <DetailRow label="Billing ID" value={charge.billingId} />
-                <DetailRow label="EMR Billing ID" value={charge.emrBillingId} />
+                <DetailRow label="Patient Name" value={c.PatientName} />
+                <DetailRow label="Patient ID" value={c.PatientId} />
+                <DetailRow label="First Name" value={c.FirstName} />
+                <DetailRow label="Last Name" value={c.LastName} />
+                <DetailRow label="Date of Birth" value={c.DOB} />
+                <DetailRow label="Patient UID" value={c.PatientUId} />
+                <DetailRow label="Phone" value={c.PatientPhone} />
+                <DetailRow label="SSN" value={c.PatientSSN ? "***-**-" + c.PatientSSN.slice(-4) : null} />
+                <DetailRow label="Account Number" value={c.PatientAccountNumber} />
+                <DetailRow label="Account # (Secondary)" value={c.PatientAccountNumberSecondary} />
+                <DetailRow label="Billing ID" value={c.BillingID} />
+                <DetailRow label="EMR Billing ID" value={c.EmrBillingId} />
               </CardContent>
             </Card>
 
@@ -540,17 +574,17 @@ export default function ChargeDetailsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-2 gap-4">
-                <DetailRow label="Date of Service" value={charge.dosDate} />
-                <DetailRow label="Charge Post Date" value={charge.chargePostDate} />
-                <DetailRow label="CPT Code" value={<Badge variant="outline" className="font-mono">{charge.cptCode}</Badge>} />
-                <DetailRow label="Charge ID" value={charge.chargeId} />
-                <DetailRow label="Description" value={charge.description} className="col-span-2" />
-                <DetailRow label="Quantity" value={charge.qty} />
-                <DetailRow label="Place of Service" value={charge.pos} />
-                <DetailRow label="Accession Number" value={charge.accessionNumber} />
-                <DetailRow label="Authorization #" value={charge.authorizationNumber} />
-                <DetailRow label="Is Billable" value={charge.isBillable ? "Yes" : "No"} />
-                <DetailRow label="Is Medicaid Charge" value={charge.isMedicaidCharge ? "Yes" : "No"} />
+                <DetailRow label="Date of Service" value={c.DosDate} />
+                <DetailRow label="Charge Post Date" value={c.ChargePostDate} />
+                <DetailRow label="CPT Code" value={<Badge variant="outline" className="font-mono">{c.CptCode}</Badge>} />
+                <DetailRow label="Charge ID" value={c.ChargeId} />
+                <DetailRow label="Description" value={c.Description} className="col-span-2" />
+                <DetailRow label="Quantity" value={c.QTY} />
+                <DetailRow label="Place of Service" value={c.POS} />
+                <DetailRow label="Accession Number" value={c.AccessionNumber} />
+                <DetailRow label="Authorization #" value={c.AuthorizationNumber} />
+                <DetailRow label="Is Billable" value={c.IsBillable ? "Yes" : "No"} />
+                <DetailRow label="Is Medicaid Charge" value={c.IsMedicaidCharge ? "Yes" : "No"} />
               </CardContent>
             </Card>
 
@@ -566,11 +600,11 @@ export default function ChargeDetailsPage() {
                 <div>
                   <p className="text-sm font-medium mb-2">ICD Codes</p>
                   <div className="flex flex-wrap gap-2">
-                    {charge.icd1 && <Badge variant="outline" className="font-mono">{charge.icd1}</Badge>}
-                    {charge.icd2 && <Badge variant="outline" className="font-mono">{charge.icd2}</Badge>}
-                    {charge.icd3 && <Badge variant="outline" className="font-mono">{charge.icd3}</Badge>}
-                    {charge.icd4 && <Badge variant="outline" className="font-mono">{charge.icd4}</Badge>}
-                    {!charge.icd1 && !charge.icd2 && !charge.icd3 && !charge.icd4 && (
+                    {charge.ICD1 && <Badge variant="outline" className="font-mono">{charge.ICD1}</Badge>}
+                    {charge.ICD2 && <Badge variant="outline" className="font-mono">{charge.ICD2}</Badge>}
+                    {charge.ICD3 && <Badge variant="outline" className="font-mono">{charge.ICD3}</Badge>}
+                    {charge.ICD4 && <Badge variant="outline" className="font-mono">{charge.ICD4}</Badge>}
+                    {!charge.ICD1 && !charge.ICD2 && !charge.ICD3 && !charge.ICD4 && (
                       <span className="text-sm text-muted-foreground">No ICD codes</span>
                     )}
                   </div>
@@ -579,11 +613,11 @@ export default function ChargeDetailsPage() {
                 <div>
                   <p className="text-sm font-medium mb-2">Modifiers</p>
                   <div className="flex flex-wrap gap-2">
-                    {charge.mod1 && <Badge variant="secondary" className="font-mono">{charge.mod1}</Badge>}
-                    {charge.mod2 && <Badge variant="secondary" className="font-mono">{charge.mod2}</Badge>}
-                    {charge.mod3 && <Badge variant="secondary" className="font-mono">{charge.mod3}</Badge>}
-                    {charge.mod4 && <Badge variant="secondary" className="font-mono">{charge.mod4}</Badge>}
-                    {!charge.mod1 && !charge.mod2 && !charge.mod3 && !charge.mod4 && (
+                    {charge.Mod1 && <Badge variant="secondary" className="font-mono">{charge.Mod1}</Badge>}
+                    {charge.Mod2 && <Badge variant="secondary" className="font-mono">{charge.Mod2}</Badge>}
+                    {charge.Mod3 && <Badge variant="secondary" className="font-mono">{charge.Mod3}</Badge>}
+                    {charge.Mod4 && <Badge variant="secondary" className="font-mono">{charge.Mod4}</Badge>}
+                    {!charge.Mod1 && !charge.Mod2 && !charge.Mod3 && !charge.Mod4 && (
                       <span className="text-sm text-muted-foreground">No modifiers</span>
                     )}
                   </div>
@@ -600,14 +634,14 @@ export default function ChargeDetailsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-2 gap-4">
-                <DetailRow label="Aging" value={charge.aging} />
-                <DetailRow label="Aging Text" value={charge.agingText} />
-                <DetailRow label="Aging by Post Date" value={charge.agingByPostDate} />
-                <DetailRow label="Aging by Post Date Text" value={charge.agingByPostDateText} />
-                <DetailRow label="Date 30" value={charge.date30} />
-                <DetailRow label="Date 60" value={charge.date60} />
-                <DetailRow label="Date 90" value={charge.date90} />
-                <DetailRow label="Date 120" value={charge.date120} />
+                <DetailRow label="Aging" value={c.Aging} />
+                <DetailRow label="Aging Text" value={c.AgingText} />
+                <DetailRow label="Aging by Post Date" value={c.AgingByPostDate} />
+                <DetailRow label="Aging by Post Date Text" value={c.AgingByPostDateText} />
+                <DetailRow label="Date 30" value={c.Date30} />
+                <DetailRow label="Date 60" value={c.Date60} />
+                <DetailRow label="Date 90" value={c.Date90} />
+                <DetailRow label="Date 120" value={c.Date120} />
               </CardContent>
             </Card>
           </div>
@@ -629,11 +663,11 @@ export default function ChargeDetailsPage() {
                   <div>
                     <p className="text-sm text-red-700 font-medium mb-2">Reason Codes (CARC)</p>
                     <div className="space-y-2">
-                      <CodeBadge code={charge.reasonCode1} description={charge.reasonCodeDescription} />
-                      <CodeBadge code={charge.reasonCode2} />
-                      <CodeBadge code={charge.reasonCode3} />
-                      <CodeBadge code={charge.reasonCode4} />
-                      {!charge.reasonCode1 && !charge.reasonCode2 && !charge.reasonCode3 && !charge.reasonCode4 && (
+                      <CodeBadge code={charge.ReasonCode1} description={charge.ReasonCodeDescription} />
+                      <CodeBadge code={charge.ReasonCode2} />
+                      <CodeBadge code={charge.ReasonCode3} />
+                      <CodeBadge code={charge.ReasonCode4} />
+                      {!charge.ReasonCode1 && !charge.ReasonCode2 && !charge.ReasonCode3 && !charge.ReasonCode4 && (
                         <p className="text-sm text-muted-foreground">No reason codes</p>
                       )}
                     </div>
@@ -641,12 +675,12 @@ export default function ChargeDetailsPage() {
                   <div>
                     <p className="text-sm text-red-700 font-medium mb-2">Remark Codes (RARC)</p>
                     <div className="space-y-2">
-                      <CodeBadge code={charge.remarkCode1} description={charge.remark1Desc} />
-                      <CodeBadge code={charge.remarkCode2} description={charge.remark2Desc} />
-                      <CodeBadge code={charge.remarkCode3} description={charge.remark3Desc} />
-                      <CodeBadge code={charge.remarkCode4} description={charge.remark4Desc} />
-                      {charge.remarkCodes && <CodeBadge code={charge.remarkCodes} />}
-                      {!charge.remarkCode1 && !charge.remarkCode2 && !charge.remarkCode3 && !charge.remarkCode4 && !charge.remarkCodes && (
+                      <CodeBadge code={charge.RemarkCode1} description={charge.Remark1Desc} />
+                      <CodeBadge code={charge.RemarkCode2} description={charge.Remark2Desc} />
+                      <CodeBadge code={charge.RemarkCode3} description={charge.Remark3Desc} />
+                      <CodeBadge code={charge.RemarkCode4} description={charge.Remark4Desc} />
+                      {charge.RemarkCodes && <CodeBadge code={charge.RemarkCodes} />}
+                      {!charge.RemarkCode1 && !charge.RemarkCode2 && !charge.RemarkCode3 && !charge.RemarkCode4 && !charge.RemarkCodes && (
                         <p className="text-sm text-muted-foreground">No remark codes</p>
                       )}
                     </div>
@@ -657,7 +691,7 @@ export default function ChargeDetailsPage() {
           )}
 
           {/* Denial Actions Panel */}
-          {isDenied && charge.reasonCode1 && (
+          {isDenied && charge.ReasonCode1 && (
             <Card className="border-blue-200 bg-blue-50/50">
               <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-base text-blue-800">
@@ -665,7 +699,7 @@ export default function ChargeDetailsPage() {
                   Recommended Actions
                 </CardTitle>
                 <CardDescription className="text-blue-700">
-                  Suggested steps to resolve this denial based on {charge.reasonCode1}{charge.remarkCode1 ? ` + ${charge.remarkCode1}` : ''}
+                  Suggested steps to resolve this denial based on {charge.ReasonCode1}{charge.RemarkCode1 ? ` + ${charge.RemarkCode1}` : ''}
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -703,10 +737,10 @@ export default function ChargeDetailsPage() {
                       {denialActions.staticActions.map((action, idx) => (
                         <div key={action.id} className="flex items-start gap-3 p-3 bg-white rounded-lg border" data-testid={`action-step-${idx + 1}`}>
                           <div className="flex-shrink-0 w-6 h-6 rounded-full bg-blue-600 text-white flex items-center justify-center text-xs font-medium">
-                            {action.actionOrder}
+                            {action.ActionOrder}
                           </div>
                           <div className="flex-1">
-                            <p className="text-sm">{action.actionText}</p>
+                            <p className="text-sm">{action.ActionText}</p>
                           </div>
                           <ChevronRight className="h-4 w-4 text-muted-foreground flex-shrink-0" />
                         </div>
@@ -714,8 +748,8 @@ export default function ChargeDetailsPage() {
                     </div>
                     {denialActions.groupRule && (
                       <div className="p-3 bg-amber-50 rounded-lg border border-amber-200 mt-4">
-                        <p className="text-xs font-medium text-amber-800 mb-1">Group Rule: {denialActions.groupRule.groupCode}</p>
-                        <p className="text-sm text-amber-700">{denialActions.groupRule.hint}</p>
+                        <p className="text-xs font-medium text-amber-800 mb-1">Group Rule: {denialActions.groupRule.GroupCode}</p>
+                        <p className="text-sm text-amber-700">{denialActions.groupRule.DenialHint}</p>
                       </div>
                     )}
                     
@@ -729,13 +763,13 @@ export default function ChargeDetailsPage() {
                             AI-Generated Recommendations
                             {denialActions.llmCache && (
                               <Badge variant="secondary" className="text-xs ml-2">
-                                {denialActions.llmCache.llmModel}
+                                {denialActions.llmCache.LLMModel}
                               </Badge>
                             )}
                           </p>
                           <div className="p-4 bg-purple-50 rounded-lg border border-purple-200">
                             <div className="prose prose-sm max-w-none text-purple-900 whitespace-pre-wrap">
-                              {aiResponse || denialActions.llmCache?.llmResponse}
+                              {aiResponse || denialActions.llmCache?.LLMResponse}
                             </div>
                           </div>
                         </div>
@@ -798,13 +832,13 @@ export default function ChargeDetailsPage() {
                           AI-Generated Recommendations
                           {denialActions?.llmCache && (
                             <Badge variant="secondary" className="text-xs ml-2">
-                              {denialActions.llmCache.llmModel}
+                              {denialActions.llmCache.LLMModel}
                             </Badge>
                           )}
                         </p>
                         <div className="p-4 bg-purple-50 rounded-lg border border-purple-200">
                           <div className="prose prose-sm max-w-none text-purple-900 whitespace-pre-wrap">
-                            {aiResponse || denialActions?.llmCache?.llmResponse}
+                            {aiResponse || denialActions?.llmCache?.LLMResponse}
                           </div>
                         </div>
                       </div>
@@ -866,19 +900,19 @@ export default function ChargeDetailsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-2 gap-4">
-                <DetailRow label="Charge Amount" value={<span className="text-lg font-semibold"><MoneyValue amount={charge.chargeAmount} /></span>} />
-                <DetailRow label="Fee Amount" value={<MoneyValue amount={charge.feeAmount} />} />
-                <DetailRow label="Payment" value={<span className="text-green-600 font-medium"><MoneyValue amount={charge.payment} /></span>} />
-                <DetailRow label="Patient Payment" value={<MoneyValue amount={charge.patientPayment} />} />
-                <DetailRow label="Adjustment" value={<MoneyValue amount={charge.adjustment} />} />
-                <DetailRow label="Adjustment Code" value={charge.adjustmentCode} />
-                <DetailRow label="Due Amount" value={<span className="text-orange-600 font-medium"><MoneyValue amount={charge.dueAmount} /></span>} />
-                <DetailRow label="Due By" value={charge.dueBy} />
-                <DetailRow label="Denial Amount" value={<span className="text-red-600 font-medium"><MoneyValue amount={charge.denialAmount} /></span>} />
-                <DetailRow label="COGS" value={<MoneyValue amount={charge.cogs} />} />
-                <DetailRow label="Payment Received" value={charge.paymentReceived} />
-                <DetailRow label="Payment Post Date" value={charge.paymentPostDate} />
-                <DetailRow label="Remit Date" value={charge.remitDate} />
+                <DetailRow label="Charge Amount" value={<span className="text-lg font-semibold"><MoneyValue amount={charge.ChargeAmount} /></span>} />
+                <DetailRow label="Fee Amount" value={<MoneyValue amount={charge.FeeAmount} />} />
+                <DetailRow label="Payment" value={<span className="text-green-600 font-medium"><MoneyValue amount={charge.Payment} /></span>} />
+                <DetailRow label="Patient Payment" value={<MoneyValue amount={charge.PatientPayment} />} />
+                <DetailRow label="Adjustment" value={<MoneyValue amount={charge.Adjustment} />} />
+                <DetailRow label="Adjustment Code" value={charge.AdjustmentCode} />
+                <DetailRow label="Due Amount" value={<span className="text-orange-600 font-medium"><MoneyValue amount={charge.DueAmount} /></span>} />
+                <DetailRow label="Due By" value={charge.DueByDate} />
+                <DetailRow label="Denial Amount" value={<span className="text-red-600 font-medium"><MoneyValue amount={charge.DenialAmount} /></span>} />
+                <DetailRow label="COGS" value={<MoneyValue amount={charge.COGs} />} />
+                <DetailRow label="Payment Received" value={charge.PaymentReceived} />
+                <DetailRow label="Payment Post Date" value={charge.PaymentPostDate} />
+                <DetailRow label="Remit Date" value={charge.RemitDate} />
               </CardContent>
             </Card>
 
@@ -890,16 +924,16 @@ export default function ChargeDetailsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-2 gap-4">
-                <DetailRow label="Write-Off Amount" value={<MoneyValue amount={charge.writeOffAmount} />} />
-                <DetailRow label="Write-Off Reason Code" value={charge.writeOffReasonCode} className="col-span-2" />
+                <DetailRow label="Write-Off Amount" value={<MoneyValue amount={charge.WriteOffAmount} />} />
+                <DetailRow label="Write-Off Reason Code" value={charge.WriteOffReasonCode} className="col-span-2" />
                 <DetailRow label="In Write-Off Queue" value={charge.inWriteOffQueue ? "Yes" : "No"} />
-                <DetailRow label="Request Status" value={charge.writeOffRequestStatus} />
-                <DetailRow label="Request Reason Code" value={charge.writeOffRequestReasonCode} className="col-span-2" />
-                <DetailRow label="Request Reason Desc" value={charge.writeOffRequestReasonCodeDesc} className="col-span-2" />
-                <DetailRow label="Request Comment" value={charge.writeOffRequestComment} className="col-span-2" />
-                <DetailRow label="Request Date" value={charge.writeOffRequestDate?.toString()} />
-                <DetailRow label="Request By" value={charge.writeOffRequestBy} />
-                <DetailRow label="Modified Date" value={charge.writeOffRequestModifiedDate?.toString()} />
+                <DetailRow label="Request Status" value={charge.WriteOffRequestStatus} />
+                <DetailRow label="Request Reason Code" value={charge.WriteOffRequestReasonCode} className="col-span-2" />
+                <DetailRow label="Request Reason Desc" value={charge.WriteOffRequestReasonCodeDesc} className="col-span-2" />
+                <DetailRow label="Request Comment" value={charge.WriteOffRequestComment} className="col-span-2" />
+                <DetailRow label="Request Date" value={charge.WriteOffRequestDate?.toString()} />
+                <DetailRow label="Request By" value={charge.WriteOffRequestBy} />
+                <DetailRow label="Modified Date" value={charge.WriteOffRequestModifiedDate?.toString()} />
               </CardContent>
             </Card>
 
@@ -911,10 +945,10 @@ export default function ChargeDetailsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-4 gap-4">
-                <DetailRow label="Is Roll-Up" value={charge.isRollUp} />
-                <DetailRow label="Roll-Up Qty" value={charge.rollUpQty} />
-                <DetailRow label="Roll-Up Ref Accession" value={charge.rollUpRefAccession} />
-                <DetailRow label="Roll-Up Accessions" value={charge.rollUpAccessions} />
+                <DetailRow label="Is Roll-Up" value={charge.IsRollUp} />
+                <DetailRow label="Roll-Up Qty" value={charge.RollUpQty} />
+                <DetailRow label="Roll-Up Ref Accession" value={charge.RollUpRefAccession} />
+                <DetailRow label="Roll-Up Accessions" value={charge.RollUpAccessions} />
               </CardContent>
             </Card>
           </div>
@@ -932,9 +966,10 @@ export default function ChargeDetailsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-2 gap-4">
-                <DetailRow label="Company ID" value={charge.insuranceCompanyId} />
-                <DetailRow label="Company Name" value={charge.insuranceCompanyName} />
-                <DetailRow label="Company Type" value={charge.companyType} />
+                  <DetailRow label="Company ID" value={c.InsuranceCompanyId} />
+                <DetailRow label="Company Name" value={c.InsuranceCompanyName} />
+                <DetailRow label="Company Name" value={c.InsuranceCompanyName} />
+                <DetailRow label="Company Type" value={c.CompanyType} />
               </CardContent>
             </Card>
 
@@ -947,16 +982,16 @@ export default function ChargeDetailsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-2 gap-4">
-                <DetailRow label="Claim ID" value={charge.claimId} />
-                <DetailRow label="Claim Status" value={charge.claimStatus} />
-                <DetailRow label="Claim Sent" value={charge.claimSent} />
-                <DetailRow label="Claim Sent Date" value={charge.claimSentDate} />
-                <DetailRow label="ICN Number" value={charge.icnNumber} />
-                <DetailRow label="ICN Number (Secondary)" value={charge.icnNumberSecondary} />
-                <DetailRow label="Invoice ID" value={charge.invoiceId} />
-                <DetailRow label="Invoice UID" value={charge.invoiceUId} />
-                <DetailRow label="Is Rejected" value={charge.isRejected ? "Yes" : "No"} />
-                <DetailRow label="Rejected PIN" value={charge.rejectedPin} />
+                <DetailRow label="Claim ID" value={charge.ClaimId} />
+                <DetailRow label="Claim Status" value={charge.ClaimStatus} />
+                <DetailRow label="Claim Sent" value={charge.ClaimSent} />
+                <DetailRow label="Claim Sent Date" value={charge.ClaimSentDate} />
+                <DetailRow label="ICN Number" value={charge.ICNNumber} />
+                <DetailRow label="ICN Number (Secondary)" value={charge.ICNNumberSecondary} />
+                <DetailRow label="Invoice ID" value={charge.InvoiceId} />
+                <DetailRow label="Invoice UID" value={charge.InvoiceUId} />
+                <DetailRow label="Is Rejected" value={charge.IsRejected ? "Yes" : "No"} />
+                <DetailRow label="Rejected PIN" value={charge.RejectedPIN} />
               </CardContent>
             </Card>
 
@@ -969,15 +1004,15 @@ export default function ChargeDetailsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-2 gap-4">
-                <DetailRow label="Company ID" value={charge.primaryInsuranceCompanyId} />
-                <DetailRow label="Company Name" value={charge.primaryInsuranceCompanyName} />
-                <DetailRow label="Company Type" value={charge.primaryCompanyType} />
-                <DetailRow label="Policy No" value={charge.primaryPolicyNo} />
-                <DetailRow label="Policy Holder Name" value={charge.primaryPolicyHolderName} />
-                <DetailRow label="Policy Holder DOB" value={charge.primaryPolicyHolderDob} />
-                <DetailRow label="Policy Holder Relation" value={charge.primaryPolicyHolderRelation} />
-                <DetailRow label="Sent Date" value={charge.primarySentDate} />
-                <DetailRow label="Prior Auth #" value={charge.primaryPriorAuthorizationNumber} />
+                <DetailRow label="Company ID" value={charge.PrimaryInsuranceCompanyId} />
+                <DetailRow label="Company Name" value={charge.PrimaryInsuranceCompanyName} />
+                <DetailRow label="Company Type" value={charge.PrimaryCompanyType} />
+                <DetailRow label="Policy No" value={charge.PrimaryPolicyNo} />
+                <DetailRow label="Policy Holder Name" value={charge.PrimaryPolicyHolderName} />
+                <DetailRow label="Policy Holder DOB" value={charge.PrimaryPolicyHolderDob} />
+                <DetailRow label="Policy Holder Relation" value={charge.PrimaryPolicyHolderRelation} />
+                <DetailRow label="Sent Date" value={charge.PrimarySentDate} />
+                <DetailRow label="Prior Auth #" value={charge.PrimaryPriorAuthorizationNumber} />
               </CardContent>
             </Card>
 
@@ -990,15 +1025,15 @@ export default function ChargeDetailsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-2 gap-4">
-                <DetailRow label="Company ID" value={charge.secondaryInsuranceCompanyId} />
-                <DetailRow label="Company Name" value={charge.secondaryInsuranceCompanyName} />
-                <DetailRow label="Company Type" value={charge.secondaryCompanyType} />
-                <DetailRow label="Policy No" value={charge.secondaryPolicyNo} />
-                <DetailRow label="Policy Holder Name" value={charge.secondaryPolicyHolderName} />
-                <DetailRow label="Policy Holder DOB" value={charge.secondaryPolicyHolderDob} />
-                <DetailRow label="Policy Holder Relation" value={charge.secondaryPolicyHolderRelation} />
-                <DetailRow label="Sent Date" value={charge.secondarySentDate} />
-                <DetailRow label="Prior Auth #" value={charge.secondaryPriorAuthorizationNumber} />
+                <DetailRow label="Company ID" value={charge.SecondaryInsuranceCompanyId} />
+                <DetailRow label="Company Name" value={charge.SecondaryInsuranceCompanyName} />
+                <DetailRow label="Company Type" value={charge.SecondaryInsuranceCompanyType} />
+                <DetailRow label="Policy No" value={charge.SecondaryPolicyNo} />
+                <DetailRow label="Policy Holder Name" value={charge.SecondaryPolicyHolderName} />
+                <DetailRow label="Policy Holder DOB" value={charge.SecondaryPolicyHolderDOB} />
+                <DetailRow label="Policy Holder Relation" value={charge.SecondaryPolicyHolderRelation} />
+                <DetailRow label="Sent Date" value={charge.SecondarySentDate} />
+                <DetailRow label="Prior Auth #" value={charge.SecondaryPriorAuthorizationNumber} />
               </CardContent>
             </Card>
 
@@ -1014,21 +1049,21 @@ export default function ChargeDetailsPage() {
                 <div className="grid grid-cols-3 gap-6">
                   <div className="space-y-3">
                     <p className="text-sm font-medium text-blue-600">Primary</p>
-                    <DetailRow label="Company ID" value={charge.chargePrimaryCompanyId} />
-                    <DetailRow label="Company Name" value={charge.chargePrimaryCompanyName} />
-                    <DetailRow label="Company Type" value={charge.chargePrimaryCompanyType} />
+                      <DetailRow label="Company ID" value={charge.ChargePrimaryCompanyId} />
+                    <DetailRow label="Company Name" value={charge.ChargePrimaryCompanyName} />
+                    <DetailRow label="Company Type" value={charge.ChargePrimaryCompanyType} />
                   </div>
                   <div className="space-y-3">
                     <p className="text-sm font-medium text-purple-600">Secondary</p>
-                    <DetailRow label="Company ID" value={charge.chargeSecondaryCompanyId} />
-                    <DetailRow label="Company Name" value={charge.chargeSecondaryCompanyName} />
-                    <DetailRow label="Company Type" value={charge.chargeSecondaryCompanyType} />
+                    <DetailRow label="Company ID" value={charge.ChargeSecondaryCompanyId} />
+                    <DetailRow label="Company Name" value={charge.ChargeSecondaryCompanyName} />
+                    <DetailRow label="Company Type" value={charge.ChargeSecondaryCompanyType} />
                   </div>
                   <div className="space-y-3">
                     <p className="text-sm font-medium text-orange-600">Tertiary</p>
-                    <DetailRow label="Company ID" value={charge.chargeTertiaryCompanyId} />
-                    <DetailRow label="Company Name" value={charge.chargeTertiaryCompanyName} />
-                    <DetailRow label="Company Type" value={charge.chargeTertiaryCompanyType} />
+                      <DetailRow label="Company ID" value={charge.ChargeTertiaryCompanyId} />
+                    <DetailRow label="Company Name" value={charge.ChargeTertiaryCompanyName} />
+                    <DetailRow label="Company Type" value={charge.ChargeTertiaryCompanyType} />
                   </div>
                 </div>
               </CardContent>
@@ -1048,11 +1083,11 @@ export default function ChargeDetailsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-2 gap-4">
-                <DetailRow label="Provider ID" value={charge.performingProviderId} />
-                <DetailRow label="Provider Name" value={charge.performingProviderName} />
-                <DetailRow label="Provider UID" value={charge.performingProviderUId} />
-                <DetailRow label="Qualification" value={charge.performingQualification} />
-                <DetailRow label="Abbreviation" value={charge.performingProfessionalAbbreviation} />
+                <DetailRow label="Provider ID" value={charge.PerformingProviderId} />
+                <DetailRow label="Provider Name" value={charge.PerformingProviderName} />
+                <DetailRow label="Provider UID" value={charge.PerformingProviderUId} />
+                <DetailRow label="Qualification" value={charge.PerformingQualification} />
+                <DetailRow label="Abbreviation" value={charge.PerformingProfessionalAbbreviation} />
               </CardContent>
             </Card>
 
@@ -1065,8 +1100,8 @@ export default function ChargeDetailsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-2 gap-4">
-                <DetailRow label="Provider ID" value={charge.billProviderId} />
-                <DetailRow label="Provider Name" value={charge.billProviderName} />
+                <DetailRow label="Provider ID" value={charge.BillProviderId} />
+                <DetailRow label="Provider Name" value={charge.BillProviderName} />
               </CardContent>
             </Card>
 
@@ -1079,8 +1114,8 @@ export default function ChargeDetailsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-2 gap-4">
-                <DetailRow label="Provider ID" value={charge.supervisingProviderId} />
-                <DetailRow label="Provider Name" value={charge.supervisingProviderName} />
+                <DetailRow label="Provider ID" value={charge.SupervisingProviderId} />
+                <DetailRow label="Provider Name" value={charge.SupervisingProviderName} />
               </CardContent>
             </Card>
 
@@ -1093,9 +1128,9 @@ export default function ChargeDetailsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-2 gap-4">
-                <DetailRow label="Provider ID" value={charge.orderingProviderId} />
-                <DetailRow label="Provider Name" value={charge.orderingProviderName} />
-                <DetailRow label="Qualification" value={charge.orderingQualification} />
+                <DetailRow label="Provider ID" value={charge.OrderingProviderId} />
+                <DetailRow label="Provider Name" value={charge.OrderingProviderName} />
+                <DetailRow label="Qualification" value={charge.OrderingQualification} />
               </CardContent>
             </Card>
 
@@ -1108,8 +1143,8 @@ export default function ChargeDetailsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-2 gap-4">
-                <DetailRow label="Doctor ID" value={charge.refDoctorId} />
-                <DetailRow label="Doctor Name" value={charge.refDoctorName} />
+                <DetailRow label="Doctor ID" value={charge.RefDoctorId} />
+                <DetailRow label="Doctor Name" value={charge.RefDoctorName} />
               </CardContent>
             </Card>
 
@@ -1123,10 +1158,10 @@ export default function ChargeDetailsPage() {
               </CardHeader>
               <CardContent className="space-y-4">
                 <div className="grid grid-cols-2 gap-4">
-                  <DetailRow label="Performing Facility ID" value={charge.performingFacilityId} />
-                  <DetailRow label="Performing Facility Name" value={charge.performingFacilityName} />
-                  <DetailRow label="Bill Facility ID" value={charge.billFacilityId} />
-                  <DetailRow label="Bill Facility Name" value={charge.billFacilityName} />
+                  <DetailRow label="Performing Facility ID" value={charge.PerformingFacilityId} />
+                  <DetailRow label="Performing Facility Name" value={charge.PerformingFacilityName} />
+                  <DetailRow label="Bill Facility ID" value={charge.BillFacilityId} />
+                  <DetailRow label="Bill Facility Name" value={charge.BillFacilityName} />
                 </div>
               </CardContent>
             </Card>
@@ -1145,9 +1180,9 @@ export default function ChargeDetailsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-2 gap-4">
-                <DetailRow label="Assigned To" value={charge.assignedTo} />
-                <DetailRow label="Assigned By" value={charge.assignedBy} />
-                <DetailRow label="Assigned Date" value={charge.assignedDate} />
+                <DetailRow label="Assigned To" value={charge.AssignedTo} />
+                <DetailRow label="Assigned By" value={charge.AssignedBy} />
+                <DetailRow label="Assigned Date" value={charge.AssignedDate} />
               </CardContent>
             </Card>
 
@@ -1160,8 +1195,8 @@ export default function ChargeDetailsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-2 gap-4">
-                <DetailRow label="Review Needed" value={charge.reviewNeeded ? "Yes" : "No"} />
-                <DetailRow label="Review Comments" value={charge.reviewComments} className="col-span-2" />
+                <DetailRow label="Review Needed" value={charge.ReviewNeeded ? "Yes" : "No"} />
+                <DetailRow label="Review Comments" value={charge.ReviewComments} className="col-span-2" />
               </CardContent>
             </Card>
 
@@ -1183,31 +1218,33 @@ export default function ChargeDetailsPage() {
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
                         <Badge variant="secondary" data-testid="badge-note-category">
-                          {charge.noteCategoryName || "General"}
+                          {charge.NoteCategoryName || "General"}
                         </Badge>
-                        {charge.chargeNoteDate && (
+                        {charge.ChargeNoteDate && (
                           <span className="text-xs text-muted-foreground" data-testid="text-note-date">
                             <Clock className="h-3 w-3 inline mr-1" />
-                            {new Date(charge.chargeNoteDate).toLocaleString()}
+                            {new Date(charge.ChargeNoteDate).toLocaleString()}
                           </span>
                         )}
                       </div>
                     </div>
-                    <p className="text-sm" data-testid="text-existing-note">{charge.chargeNote}</p>
+                    <p className="text-sm" data-testid="text-existing-note">{charge.ChargeNote}</p>
                   </div>
                 )}
 
                 {/* Add/Update Note Form */}
                 <div className="space-y-4 border-t pt-4">
                   <h4 className="text-sm font-medium">
-                    {charge.chargeNote ? "Update Note" : "Add New Note"}
+                    {charge.ChargeNote ? "Update Note" : "Add New Note"}
                   </h4>
                   <div className="grid gap-4">
                     <div className="grid gap-2">
                       <Label htmlFor="noteCategory">Note Category</Label>
                       <Select
-                        value={noteFormData.noteCategoryName || charge.noteCategoryName || ""}
-                        onValueChange={(value) => setNoteFormData({ ...noteFormData, noteCategoryName: value })}
+                        value={noteFormData.noteCategoryName || charge.NoteCategoryName || ""}
+                        onValueChange={(value) =>
+                          setNoteFormData({ ...noteFormData, noteCategoryName: value })
+                        }
                       >
                         <SelectTrigger id="noteCategory" data-testid="select-note-category">
                           <SelectValue placeholder="Select category" />
@@ -1232,7 +1269,9 @@ export default function ChargeDetailsPage() {
                         placeholder="Enter your note here..."
                         rows={4}
                         value={noteFormData.chargeNote || ""}
-                        onChange={(e) => setNoteFormData({ ...noteFormData, chargeNote: e.target.value })}
+                        onChange={(e) =>
+                          setNoteFormData({ ...noteFormData, chargeNote: e.target.value })
+                        }
                         data-testid="textarea-charge-note"
                       />
                     </div>
@@ -1256,8 +1295,8 @@ export default function ChargeDetailsPage() {
 
                 {/* Non-Billable Comments and Other Info */}
                 <div className="grid grid-cols-2 gap-4">
-                  <DetailRow label="Non-Billable Comments" value={charge.nonBillableComments} className="col-span-2" />
-                  <DetailRow label="Patient Statement Count" value={charge.patientStatementCount} />
+                  <DetailRow label="Non-Billable Comments" value={charge.NonBillableComments} className="col-span-2" />
+                  <DetailRow label="Patient Statement Count" value={charge.PatientStatementCount} />
                 </div>
               </CardContent>
             </Card>
@@ -1271,10 +1310,10 @@ export default function ChargeDetailsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-2 gap-4">
-                <DetailRow label="Patient Case ID" value={charge.patientCaseId} />
-                <DetailRow label="Patient Case UID" value={charge.patientCaseUId} />
-                <DetailRow label="Invoice ID" value={charge.invoiceId} />
-                <DetailRow label="Invoice UID" value={charge.invoiceUId} />
+                <DetailRow label="Patient Case ID" value={charge.PatientCaseId} />
+                <DetailRow label="Patient Case UID" value={charge.PatientCaseUId} />
+                <DetailRow label="Invoice ID" value={charge.InvoiceId} />
+                <DetailRow label="Invoice UID" value={charge.InvoiceUId} />
               </CardContent>
             </Card>
 
@@ -1287,12 +1326,12 @@ export default function ChargeDetailsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-2 gap-4">
-                <DetailRow label="Record ID" value={charge.id} />
-                <DetailRow label="Charge ID" value={charge.chargeId} />
-                <DetailRow label="Charge UID" value={charge.chargeUId} />
-                <DetailRow label="Created Date" value={charge.createdDate?.toString()} />
-                <DetailRow label="Created At" value={charge.createdAt?.toString()} />
-                <DetailRow label="Deleted" value={charge.deleted} />
+                <DetailRow label="Record ID" value={charge.Id} />
+                <DetailRow label="Charge ID" value={charge.ChargeId} />
+                <DetailRow label="Charge UID" value={charge.ChargeUId} />
+                <DetailRow label="Created Date" value={charge.CreatedDate?.toString()} />
+                <DetailRow label="Created At" value={charge.CreatedDate?.toString()} />
+                <DetailRow label="Deleted" value={charge.Deleted} />
               </CardContent>
             </Card>
           </div>

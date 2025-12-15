@@ -12,19 +12,19 @@ import {
   Legend
 } from "recharts";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { ChargeData } from "@/lib/mockData";
+import type { ChargeReportData } from "@shared/schema";
 
 interface DenialChartProps {
-  data: ChargeData[];
+  data: ChargeReportData[];
 }
 
 export function DenialCharts({ data }: DenialChartProps) {
   // Process data for charts
-  const denials = data.filter(d => d.denial === "Yes");
+  const denials = data.filter((d) => (d as any).Denial === "Yes");
 
   // 1. Denials by Reason Code
   const reasonCounts = denials.reduce((acc, curr) => {
-    const code = curr.reasonCode1 || "Unknown";
+    const code = (curr as any).ReasonCode1 || "Unknown";
     acc[code] = (acc[code] || 0) + 1;
     return acc;
   }, {} as Record<string, number>);
@@ -36,8 +36,8 @@ export function DenialCharts({ data }: DenialChartProps) {
 
   // 2. Denials by Payer
   const payerCounts = denials.reduce((acc, curr) => {
-    const payer = curr.insuranceCompanyName || "Unknown";
-    acc[payer] = (acc[payer] || 0) + Number(curr.denialAmount || 0);
+    const payer = (curr as any).InsuranceCompanyName || "Unknown";
+    acc[payer] = (acc[payer] || 0) + Number((curr as any).DenialAmount ?? 0);
     return acc;
   }, {} as Record<string, number>);
 

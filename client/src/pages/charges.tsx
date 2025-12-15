@@ -46,42 +46,61 @@ import { EditChargeDialog } from "@/components/charges/EditChargeDialog";
 
 const ITEMS_PER_PAGE_OPTIONS = [10, 25, 50, 100];
 
+interface ChargesListResponse {
+  data: ChargeReportData[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
 export default function ChargesPage() {
   const [, navigate] = useLocation();
   const [searchTerm, setSearchTerm] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
-  const [itemsPerPage, setItemsPerPage] = useState(25);
+  const [itemsPerPage, setItemsPerPage] = useState(10);
   const [statusFilter, setStatusFilter] = useState<string>("all");
 
   const [selectedCharge, setSelectedCharge] = useState<ChargeReportData | null>(null);
   const [isEditOpen, setIsEditOpen] = useState(false);
 
-  const { data: charges = [], isLoading, isFetching, refetch } = useQuery<ChargeReportData[]>({
-    queryKey: ["/api/charges"],
+  const {
+    data: chargesResponse,
+    isLoading,
+    isFetching,
+    refetch,
+  } = useQuery<ChargesListResponse>({
+    queryKey: ["/api/charges", { page: currentPage, pageSize: itemsPerPage, searchTerm, statusFilter }],
+    queryFn: async ({ queryKey }) => {
+      const [, params] = queryKey as [string, { page: number; pageSize: number; searchTerm: string; statusFilter: string }];
+      const searchParams = new URLSearchParams();
+      searchParams.set("page", String(params.page));
+      searchParams.set("pageSize", String(params.pageSize));
+      if (params.searchTerm.trim()) {
+        searchParams.set("search", params.searchTerm.trim());
+      }
+      if (params.statusFilter !== "all") {
+        searchParams.set("status", params.statusFilter);
+      }
+
+      const res = await fetch(`/api/charges?${searchParams.toString()}`, {
+        credentials: "include",
+      });
+      if (!res.ok) {
+        const text = (await res.text()) || res.statusText;
+        throw new Error(text);
+      }
+      return res.json() as Promise<ChargesListResponse>;
+    },
   });
 
-  // Filter data
-  const filteredData = charges.filter(item => {
-    const matchesSearch =
-      (item.patientName || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (item.insuranceCompanyName || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (item.cptCode || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (item.reasonCode1 || "").toLowerCase().includes(searchTerm.toLowerCase());
-
-    const matchesStatus =
-      statusFilter === "all" ||
-      (statusFilter === "denied" && item.denial === "Yes") ||
-      (statusFilter === "paid" && item.denial === "No");
-
-    return matchesSearch && matchesStatus;
-  });
-
-  // Pagination calculations
-  const totalItems = filteredData.length;
-  const totalPages = Math.ceil(totalItems / itemsPerPage);
-  const startIndex = (currentPage - 1) * itemsPerPage;
-  const endIndex = startIndex + itemsPerPage;
-  const paginatedData = filteredData.slice(startIndex, endIndex);
+  const paginatedData = chargesResponse?.data ?? [];
+  const totalItems = chargesResponse?.total ?? 0;
+  const totalPages = chargesResponse?.totalPages ?? 0;
+  const effectivePage = chargesResponse?.page ?? currentPage;
+  const effectivePageSize = chargesResponse?.pageSize ?? itemsPerPage;
+  const startIndex = (effectivePage - 1) * effectivePageSize;
+  const endIndex = startIndex + paginatedData.length;
 
   const handlePageChange = (page: number) => {
     setCurrentPage(Math.max(1, Math.min(page, totalPages)));
@@ -97,7 +116,7 @@ export default function ChargesPage() {
   };
 
   const handleAction = async (action: string, id: number) => {
-    const charge = charges.find(c => c.id === id);
+    const charge = paginatedData.find((c: ChargeReportData) => (c as any).Id === id);
     if (!charge) return;
 
     if (action === "Edit") {
@@ -110,13 +129,13 @@ export default function ChargesPage() {
       // Direct API call for appeal
       try {
         await fetch(`/api/charges/${id}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            reviewNeeded: true,
-            reviewComments: `Appeal resubmitted on ${new Date().toLocaleDateString()}`,
-            denial: "Yes" // Ensure it stays denied until resolved
-          })
+            ReviewNeeded: true,
+            ReviewComments: `Appeal resubmitted on ${new Date().toLocaleDateString()}`,
+            Denial: "Yes", // Ensure it stays denied until resolved
+          }),
         });
         toast({
           title: "Appeal Resubmitted",
@@ -140,6 +159,7 @@ export default function ChargesPage() {
   };
 
   const handleExport = () => {
+    const filteredData: ChargeReportData[] = paginatedData;
     // Export all filtered rows (not just current page)
     if (filteredData.length === 0) {
       toast({
@@ -170,17 +190,20 @@ export default function ChargesPage() {
       return str;
     };
 
-    const rows = filteredData.map((row) => [
-      row.id,
-      row.patientName,
-      row.dosDate,
-      row.insuranceCompanyName,
-      row.cptCode,
-      row.chargeAmount,
-      row.denial,
-      row.reasonCode1,
-      row.reasonCodeDescription,
-    ]);
+    const rows = filteredData.map((row: ChargeReportData) => {
+      const r = row as any;
+      return [
+        r.Id,
+        r.PatientName,
+        r.DosDate,
+        r.InsuranceCompanyName,
+        r.CptCode,
+        r.ChargeAmount,
+        r.Denial,
+        r.ReasonCode1,
+        r.ReasonCodeDescription,
+      ];
+    });
 
     const csvContent =
       [headers.map(escapeCsv).join(","), ...rows.map((r) => r.map(escapeCsv).join(","))].join("\n");
@@ -292,29 +315,31 @@ export default function ChargesPage() {
                     </TableCell>
                   </TableRow>
                 ) : (
-                  paginatedData.map((row) => (
-                    <TableRow key={row.id} data-testid={`row-charge-${row.id}`}>
-                      <TableCell className="font-medium">#{row.id}</TableCell>
+                  paginatedData.map((row: ChargeReportData) => {
+                    const r = row as any;
+                    return (
+                    <TableRow key={r.Id} data-testid={`row-charge-${r.Id}`}>
+                      <TableCell className="font-medium">#{r.Id}</TableCell>
                       <TableCell>
                         <div className="flex flex-col">
-                          <span className="font-medium text-sm">{row.patientName || "-"}</span>
-                          <span className="text-xs text-muted-foreground">{row.cptCode || "-"}</span>
+                          <span className="font-medium text-sm">{r.PatientName || "-"}</span>
+                          <span className="text-xs text-muted-foreground">{r.CptCode || "-"}</span>
                         </div>
                       </TableCell>
-                      <TableCell className="text-sm">{row.dosDate || "-"}</TableCell>
-                      <TableCell className="text-sm max-w-[150px] truncate" title={row.insuranceCompanyName || undefined}>
-                        {row.insuranceCompanyName || "-"}
+                      <TableCell className="text-sm">{r.DosDate || "-"}</TableCell>
+                      <TableCell className="text-sm max-w-[150px] truncate" title={r.InsuranceCompanyName || undefined}>
+                        {r.InsuranceCompanyName || "-"}
                       </TableCell>
                       <TableCell>
                         <Badge variant="outline" className="font-mono text-xs">
-                          {row.cptCode || "-"}
+                          {r.CptCode || "-"}
                         </Badge>
                       </TableCell>
                       <TableCell className="text-right font-medium">
-                        ${Number(row.chargeAmount || 0).toFixed(2)}
+                        ${Number(r.ChargeAmount ?? 0).toFixed(2)}
                       </TableCell>
                       <TableCell>
-                        {row.denial === "Yes" ? (
+                        {r.Denial === "Yes" ? (
                           <Badge variant="destructive" className="bg-red-100 text-red-700 hover:bg-red-200 border-red-200 shadow-none">
                             Denied
                           </Badge>
@@ -325,11 +350,11 @@ export default function ChargesPage() {
                         )}
                       </TableCell>
                       <TableCell className="max-w-[180px]">
-                        {row.reasonCode1 ? (
+                        {r.ReasonCode1 ? (
                           <div className="flex flex-col">
-                            <span className="font-medium text-xs">{row.reasonCode1}</span>
-                            <span className="text-xs text-muted-foreground truncate" title={row.reasonCodeDescription || undefined}>
-                              {row.reasonCodeDescription || "-"}
+                            <span className="font-medium text-xs">{r.ReasonCode1}</span>
+                            <span className="text-xs text-muted-foreground truncate" title={r.ReasonCodeDescription || undefined}>
+                              {r.ReasonCodeDescription || "-"}
                             </span>
                           </div>
                         ) : (
@@ -339,24 +364,24 @@ export default function ChargesPage() {
                       <TableCell className="text-right">
                         <DropdownMenu >
                           <DropdownMenuTrigger asChild className="cursor-pointer">
-                            <Button variant="ghost" className="h-8 w-8 p-0" data-testid={`button-actions-${row.id}`}>
+                            <Button variant="ghost" className="h-8 w-8 p-0" data-testid={`button-actions-${r.Id}`}>
                               <span className="sr-only cursor-pointer">Open menu</span>
                               <MoreHorizontal className="h-4 w-4 cursor-pointer" />
                             </Button>
                           </DropdownMenuTrigger>
                           <DropdownMenuContent align="end">
                             <DropdownMenuLabel>Actions</DropdownMenuLabel>
-                            <DropdownMenuItem className="cursor-pointer" onClick={() => handleViewDetails(row.id)}>
+                            <DropdownMenuItem className="cursor-pointer" onClick={() => handleViewDetails(r.Id)}>
                               <Eye className="mr-2 h-4 w-4" />
                               View Details
                             </DropdownMenuItem>
-                            <DropdownMenuItem className="cursor-pointer" onClick={() => handleAction("Edit", row.id)}>
+                            <DropdownMenuItem className="cursor-pointer" onClick={() => handleAction("Edit", r.Id)}>
                               <FileEdit className="mr-2 h-4 w-4 cursor-pointer" />
                               Edit Record
                             </DropdownMenuItem>
                             <DropdownMenuSeparator />
-                            {row.denial === "Yes" && (
-                              <DropdownMenuItem className="cursor-pointer" onClick={() => handleAction("Resubmit Appeal", row.id)}>
+                            {r.Denial === "Yes" && (
+                              <DropdownMenuItem className="cursor-pointer" onClick={() => handleAction("Resubmit Appeal", r.Id)}>
                                 <Send className="mr-2 h-4 w-4 cursor-pointer" />
                                 Resubmit Appeal
                               </DropdownMenuItem>
@@ -365,7 +390,7 @@ export default function ChargesPage() {
                         </DropdownMenu>
                       </TableCell>
                     </TableRow>
-                  ))
+                  )})
                 )}
               </TableBody>
             </Table>

@@ -7,23 +7,23 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { ChargeData } from "@/lib/mockData";
+import type { ChargeReportData } from "@shared/schema";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Search } from "lucide-react";
 import { useState } from "react";
 
 interface DenialTableProps {
-  data: ChargeData[];
+  data: ChargeReportData[];
 }
 
 export function DenialTable({ data }: DenialTableProps) {
   const [searchTerm, setSearchTerm] = useState("");
 
-  const filteredData = data.filter(item => 
-    (item.patientName || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
-    (item.insuranceCompanyName || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
-    (item.reasonCode1 || "").toLowerCase().includes(searchTerm.toLowerCase())
+  const filteredData = data.filter((item) =>
+    ((item as any).PatientName || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
+    ((item as any).InsuranceCompanyName || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
+    ((item as any).ReasonCode1 || "").toLowerCase().includes(searchTerm.toLowerCase())
   );
 
   return (
@@ -56,31 +56,33 @@ export function DenialTable({ data }: DenialTableProps) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filteredData.slice(0, 10).map((row) => (
-                <TableRow key={row.id}>
-                  <TableCell className="font-medium">#{row.id}</TableCell>
-                  <TableCell>{row.patientName || "-"}</TableCell>
-                  <TableCell>{row.dosDate || "-"}</TableCell>
-                  <TableCell>{row.insuranceCompanyName || "-"}</TableCell>
-                  <TableCell><Badge variant="outline" className="font-mono text-xs">{row.cptCode || "-"}</Badge></TableCell>
-                  <TableCell>${Number(row.chargeAmount || 0).toFixed(2)}</TableCell>
+              {filteredData.slice(0, 10).map((row) => {
+                const r = row as any;
+                return (
+                <TableRow key={r.Id}>
+                  <TableCell className="font-medium">#{r.Id}</TableCell>
+                  <TableCell>{r.PatientName || "-"}</TableCell>
+                  <TableCell>{r.DosDate || "-"}</TableCell>
+                  <TableCell>{r.InsuranceCompanyName || "-"}</TableCell>
+                  <TableCell><Badge variant="outline" className="font-mono text-xs">{r.CptCode || "-"}</Badge></TableCell>
+                  <TableCell>${Number(r.ChargeAmount ?? 0).toFixed(2)}</TableCell>
                   <TableCell>
-                    {row.denial === "Yes" ? (
+                    {r.Denial === "Yes" ? (
                       <Badge variant="destructive" className="bg-red-100 text-red-700 hover:bg-red-200 border-red-200 shadow-none">Denied</Badge>
                     ) : (
                       <Badge variant="default" className="bg-green-100 text-green-700 hover:bg-green-200 border-green-200 shadow-none">Paid</Badge>
                     )}
                   </TableCell>
-                  <TableCell className="max-w-[200px] truncate text-xs text-muted-foreground" title={row.reasonCodeDescription || undefined}>
-                    {row.reasonCode1 ? (
+                  <TableCell className="max-w-[200px] truncate text-xs text-muted-foreground" title={r.ReasonCodeDescription || undefined}>
+                    {r.ReasonCode1 ? (
                       <span className="flex flex-col">
-                        <span className="font-medium text-foreground">{row.reasonCode1}</span>
-                        <span className="truncate">{row.reasonCodeDescription || "-"}</span>
+                        <span className="font-medium text-foreground">{r.ReasonCode1}</span>
+                        <span className="truncate">{r.ReasonCodeDescription || "-"}</span>
                       </span>
                     ) : "-"}
                   </TableCell>
                 </TableRow>
-              ))}
+              )})}
             </TableBody>
           </Table>
         </div>
