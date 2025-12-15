@@ -50,14 +50,27 @@ function parseCookies(req: Request): Record<string, string> {
   }, {});
 }
 
-function mapUserRecord(user: PZ_User): AuthUser {
+function mapUserRecord(user: PZ_User & { PZ_UserRole?: { PZ_Role?: { RoleName: string } | null }[] }): AuthUser {
+  // Prefer role from PZ_UserRole/PZ_Role if present, otherwise fall back to IsAdmin flag
+  const primaryRole =
+    user.PZ_UserRole && user.PZ_UserRole.length > 0
+      ? user.PZ_UserRole[0]?.PZ_Role?.RoleName ?? null
+      : null;
+
+  const role =
+    primaryRole && typeof primaryRole === "string" && primaryRole.trim() !== ""
+      ? primaryRole.trim()
+      : user.IsAdmin
+      ? "Admin"
+      : "Viewer";
+
   return {
     id: String(user.Id),
     // Frontend treats this as "email", but in our system it's really the username
     email: user.UserName,
     firstName: user.FirstName,
     lastName: user.LastName,
-    role: user.IsAdmin ? "Admin" : "Viewer",
+    role,
     isActive: user.Active,
     // For now we treat all active users as approved and unlocked unless hidden
     isApproved: !(user.IsHide ?? false),
@@ -87,6 +100,13 @@ async function getAuthUser(req: Request): Promise<AuthUser | null> {
 
   const user = await prisma.pZ_User.findUnique({
     where: { Id: userId },
+    include: {
+      PZ_UserRole: {
+        include: {
+          PZ_Role: true,
+        },
+      },
+    },
   });
 
   if (!user || !user.Active) {
@@ -97,7 +117,15 @@ async function getAuthUser(req: Request): Promise<AuthUser | null> {
 }
 
 async function getAllUsers(): Promise<any> {
-  const users = await prisma.pZ_User.findMany();
+  const users = await prisma.pZ_User.findMany({
+    include: {
+      PZ_UserRole: {
+        include: {
+          PZ_Role: true,
+        },
+      },
+    },
+  });
   return users.map(mapUserRecord);
 }
 
@@ -154,7 +182,7 @@ app.use((req, res, next) => {
   next();
 });
 
-// --- Auth API using PZ_User (UserName / UserPassword) ---
+// --- Auth + User Management API using PZ_User (UserName / UserPassword) ---
 
 app.get("/api/auth/users", async (req, res) => {
   try {
@@ -163,6 +191,719 @@ app.get("/api/auth/users", async (req, res) => {
   } catch (err) {
     console.error("Error in /api/auth/users:", err);
     return res.status(500).json({ message: "Failed to load users" });
+  }
+});
+
+// Helper to require that the current user is an Admin for sensitive routes
+async function requireAdmin(req: Request, res: Response): Promise<AuthUser | null> {
+  const user = await getAuthUser(req);
+  if (!user) {
+    res.status(401).json({ message: "Unauthenticated" });
+    return null;
+  }
+  if (user.role !== "Admin") {
+    res.status(403).json({ message: "Admin access required" });
+    return null;
+  }
+  return user;
+}
+
+// Shape returned to the client for user-management pages
+function mapFullUser(
+  user: PZ_User & {
+    ConfigPosition?: { PositionName: string } | null;
+    PZ_UserRole?: { PZ_Role?: { RoleName: string } | null }[];
+  },
+) {
+  const primaryRole =
+    user.PZ_UserRole && user.PZ_UserRole.length > 0
+      ? user.PZ_UserRole[0]?.PZ_Role?.RoleName ?? null
+      : null;
+
+  const role =
+    primaryRole && typeof primaryRole === "string" && primaryRole.trim() !== ""
+      ? primaryRole.trim()
+      : user.IsAdmin
+      ? "Admin"
+      : "Viewer";
+
+  return {
+    id: String(user.Id),
+    email: user.UserName,
+    firstName: user.FirstName,
+    lastName: user.LastName,
+    role,
+    department: user.ConfigPosition?.PositionName ?? null,
+    phone: null,
+    notes: null,
+    isActive: user.Active,
+    isApproved: !(user.IsHide ?? false),
+    isLocked: user.IsHide ?? false,
+    profileImageUrl: null,
+    lastLoginAt: null,
+    createdAt: user.CreatedDate ?? null,
+  };
+}
+
+// Resolve or create a ConfigPosition record for a given department/position name
+async function getOrCreatePositionId(department?: string | null): Promise<number> {
+  const name = (department ?? "").trim();
+
+  if (name !== "") {
+    const existing = await prisma.configPosition.findFirst({
+      where: { PositionName: name },
+    });
+    if (existing) {
+      return existing.Id;
+    }
+    const created = await prisma.configPosition.create({
+      data: {
+        Id: await getNextManualId("ConfigPosition"),
+        PositionName: name,
+      } as any,
+    });
+    return created.Id;
+  }
+
+  // Fallback to any existing position, or create a generic one
+  const anyExisting = await prisma.configPosition.findFirst();
+  if (anyExisting) {
+    return anyExisting.Id;
+  }
+
+  const created = await prisma.configPosition.create({
+    data: {
+      Id: await getNextManualId("ConfigPosition"),
+      PositionName: "General",
+    } as any,
+  });
+  return created.Id;
+}
+
+// Helper to get a valid PracticeId for new users
+async function getDefaultPracticeId(): Promise<number> {
+  const practice = await prisma.practice.findFirst();
+  if (!practice) {
+    throw new Error("No Practice found in database. Please seed at least one Practice row.");
+  }
+  return practice.Id;
+}
+
+// Utility to generate a new integer Id for tables that don't use autoincrement
+async function getNextManualId(modelName: "ConfigPosition" | "PZ_Role"): Promise<number> {
+  if (modelName === "ConfigPosition") {
+    const last = await prisma.configPosition.findFirst({
+      orderBy: { Id: "desc" },
+    });
+    const next = (last?.Id ?? 0) + 1;
+    if (next > 32767) {
+      throw new Error("ConfigPosition.Id exceeded SMALLINT range");
+    }
+    return next;
+  }
+
+  if (modelName === "PZ_Role") {
+    const last = await prisma.pZ_Role.findFirst({
+      orderBy: { Id: "desc" },
+    });
+    const next = (last?.Id ?? 0) + 1;
+    return next;
+  }
+
+  throw new Error(`Unsupported modelName for getNextManualId: ${modelName}`);
+}
+
+// --- Users CRUD + actions API used by client/src/pages/users.tsx ---
+
+// List users with optional pagination and simple search/filtering
+app.get("/api/users", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
+
+  const { page, pageSize, search, role, status } = req.query;
+
+  const pageNum = Number(page) > 0 ? Number(page) : 1;
+  const limit = Number(pageSize) > 0 ? Number(pageSize) : 100;
+  const skip = (pageNum - 1) * limit;
+
+  const where: any = {};
+
+  // Text search across name, username, and department/position
+  if (typeof search === "string" && search.trim() !== "") {
+    const q = search.trim();
+    where.OR = [
+      { FirstName: { contains: q } },
+      { LastName: { contains: q } },
+      { UserName: { contains: q } },
+      {
+        ConfigPosition: {
+          PositionName: { contains: q },
+        },
+      },
+    ];
+  }
+
+  // Role filter (Admin / Analyst / Viewer)
+  if (typeof role === "string" && role !== "" && role !== "all") {
+    if (role === "Admin") {
+      where.IsAdmin = true;
+    } else {
+      where.OR = [
+        ...(where.OR ?? []),
+        {
+          PZ_UserRole: {
+            some: {
+              PZ_Role: {
+                RoleName: role,
+              },
+            },
+          },
+        },
+      ];
+    }
+  }
+
+  // Status filter
+  if (typeof status === "string" && status !== "" && status !== "all") {
+    const statusFilters: any[] = [];
+    if (status === "active") {
+      statusFilters.push({ Active: true, IsHide: false });
+    } else if (status === "inactive") {
+      statusFilters.push({ Active: false });
+    } else if (status === "locked") {
+      statusFilters.push({ IsHide: true });
+    } else if (status === "pending") {
+      // We currently treat "pending" as hidden/locked users as well.
+      statusFilters.push({ IsHide: true });
+    }
+
+    if (statusFilters.length > 0) {
+      where.AND = [...(where.AND ?? []), { OR: statusFilters }];
+    }
+  }
+
+  try {
+    const [rows, total] = await prisma.$transaction([
+      prisma.pZ_User.findMany({
+        where,
+        include: {
+          ConfigPosition: true,
+          PZ_UserRole: {
+            include: {
+              PZ_Role: true,
+            },
+          },
+        },
+        orderBy: { Id: "asc" },
+        skip,
+        take: limit,
+      }),
+      prisma.pZ_User.count({ where }),
+    ]);
+
+    const data = rows.map(mapFullUser);
+    const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
+
+    return res.json({
+      data,
+      total,
+      page: pageNum,
+      pageSize: limit,
+      totalPages,
+    });
+  } catch (err) {
+    console.error("Error in GET /api/users:", err);
+    return res.status(500).json({ message: "Failed to load users" });
+  }
+});
+
+// Create a new user from AddUserDialog
+app.post("/api/users", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
+
+  const { email, firstName, lastName, role, department } = req.body ?? {};
+
+  if (!email || typeof email !== "string") {
+    return res.status(400).json({ message: "Email is required" });
+  }
+  if (!firstName || typeof firstName !== "string") {
+    return res.status(400).json({ message: "First name is required" });
+  }
+  if (!lastName || typeof lastName !== "string") {
+    return res.status(400).json({ message: "Last name is required" });
+  }
+
+  try {
+    const practiceId = await getDefaultPracticeId();
+    const positionId = await getOrCreatePositionId(department);
+
+    const normalizedEmail = email.trim();
+
+    const created = await prisma.pZ_User.create({
+      data: {
+        PracticeId: practiceId,
+        UserName: normalizedEmail,
+        FirstName: firstName.trim(),
+        LastName: lastName.trim(),
+        PositionId: positionId,
+        Active: true,
+        IsHide: false,
+        IsAdmin: role === "Admin",
+        CreatedBy: admin.email?.substring(0, 15) || "SYSTEM",
+        CreatedDate: new Date(),
+      } as any,
+      include: {
+        ConfigPosition: true,
+        PZ_UserRole: {
+          include: { PZ_Role: true },
+        },
+      },
+    });
+
+    // Ensure a matching entry in PZ_UserRole/PZ_Role if a non-null role is provided
+    if (role && typeof role === "string") {
+      const roleName = role.trim();
+      let dbRole = await prisma.pZ_Role.findFirst({
+        where: { RoleName: roleName },
+      });
+      if (!dbRole) {
+        dbRole = await prisma.pZ_Role.create({
+          data: {
+            Id: await getNextManualId("PZ_Role"),
+            RoleName: roleName,
+          } as any,
+        });
+      }
+
+      await prisma.pZ_UserRole.create({
+        data: {
+          UserId: created.Id,
+          RoleId: dbRole.Id,
+          CreatedBy: admin.email?.substring(0, 15) || "SYSTEM",
+          CreatedDate: new Date(),
+        } as any,
+      });
+    }
+
+    const refreshed = await prisma.pZ_User.findUnique({
+      where: { Id: created.Id },
+      include: {
+        ConfigPosition: true,
+        PZ_UserRole: {
+          include: { PZ_Role: true },
+        },
+      },
+    });
+
+    return res.status(201).json(mapFullUser(refreshed!));
+  } catch (err) {
+    console.error("Error in POST /api/users:", err);
+    return res.status(500).json({ message: "Failed to create user" });
+  }
+});
+
+// Update basic user fields from EditUserDialog
+app.put("/api/users/:id", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) {
+    return res.status(400).json({ message: "Invalid user id" });
+  }
+
+  const { firstName, lastName, role, department, phone, notes } = req.body ?? {};
+
+  if (!firstName || typeof firstName !== "string") {
+    return res.status(400).json({ message: "First name is required" });
+  }
+  if (!lastName || typeof lastName !== "string") {
+    return res.status(400).json({ message: "Last name is required" });
+  }
+
+  try {
+    const positionId = await getOrCreatePositionId(department);
+
+    const data: any = {
+      FirstName: firstName.trim(),
+      LastName: lastName.trim(),
+      PositionId: positionId,
+      ModifiedBy: admin.email?.substring(0, 15) || "SYSTEM",
+      ModifiedDate: new Date(),
+    };
+
+    if (role && typeof role === "string") {
+      const roleName = role.trim();
+      data.IsAdmin = roleName === "Admin";
+    }
+
+    // phone and notes currently do not have a dedicated place in the legacy schema,
+    // so they are intentionally ignored rather than overloading unrelated columns.
+    void phone;
+    void notes;
+
+    const updated = await prisma.pZ_User.update({
+      where: { Id: id },
+      data,
+      include: {
+        ConfigPosition: true,
+        PZ_UserRole: {
+          include: { PZ_Role: true },
+        },
+      },
+    });
+
+    // Sync PZ_UserRole/PZ_Role with requested role if provided
+    if (role && typeof role === "string") {
+      const roleName = role.trim();
+      let dbRole = await prisma.pZ_Role.findFirst({
+        where: { RoleName: roleName },
+      });
+      if (!dbRole) {
+        dbRole = await prisma.pZ_Role.create({
+          data: {
+            Id: await getNextManualId("PZ_Role"),
+            RoleName: roleName,
+          } as any,
+        });
+      }
+
+      await prisma.pZ_UserRole.upsert({
+        where: {
+          // In this schema there is only an Id PK; emulate "one role per user" by using UserId + RoleId uniqueness in code.
+          // We first try to find an existing row for this user, then update it; otherwise create a new one.
+          // Prisma doesn't support composite upsert without a declared unique constraint, so fall back to updateMany/create.
+          Id: updated.PZ_UserRole?.[0]?.Id ?? 0,
+        } as any,
+        create: {
+          UserId: updated.Id,
+          RoleId: dbRole.Id,
+          CreatedBy: admin.email?.substring(0, 15) || "SYSTEM",
+          CreatedDate: new Date(),
+        } as any,
+        update: {
+          RoleId: dbRole.Id,
+          ModifiedBy: admin.email?.substring(0, 15) || "SYSTEM",
+          ModifiedDate: new Date(),
+        } as any,
+      }).catch(async () => {
+        // If upsert fails due to invalid where.Id, ensure we at least have one role row
+        const existing = await prisma.pZ_UserRole.findFirst({
+          where: { UserId: updated.Id },
+        });
+        if (existing) {
+          await prisma.pZ_UserRole.update({
+            where: { Id: existing.Id },
+            data: {
+              RoleId: dbRole.Id,
+              ModifiedBy: admin.email?.substring(0, 15) || "SYSTEM",
+              ModifiedDate: new Date(),
+            } as any,
+          });
+        } else {
+          await prisma.pZ_UserRole.create({
+            data: {
+              UserId: updated.Id,
+              RoleId: dbRole.Id,
+              CreatedBy: admin.email?.substring(0, 15) || "SYSTEM",
+              CreatedDate: new Date(),
+            } as any,
+          });
+        }
+      });
+    }
+
+    return res.json(mapFullUser(updated));
+  } catch (err) {
+    console.error("Error in PUT /api/users/:id:", err);
+    return res.status(500).json({ message: "Failed to update user" });
+  }
+});
+
+// Delete a user (hard delete)
+app.delete("/api/users/:id", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) {
+    return res.status(400).json({ message: "Invalid user id" });
+  }
+
+  try {
+    await prisma.pZ_UserRole.deleteMany({ where: { UserId: id } });
+    await prisma.pZ_User.delete({
+      where: { Id: id },
+    });
+
+    return res.status(200).json({ message: "User deleted" });
+  } catch (err) {
+    console.error("Error in DELETE /api/users/:id:", err);
+    return res.status(500).json({ message: "Failed to delete user" });
+  }
+});
+
+// User state transitions: lock / unlock / reset / activate / approve / deactivate / role
+
+app.post("/api/users/:id/lock", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) {
+    return res.status(400).json({ message: "Invalid user id" });
+  }
+
+  try {
+    const updated = await prisma.pZ_User.update({
+      where: { Id: id },
+      data: {
+        IsHide: true,
+        ModifiedBy: admin.email?.substring(0, 15) || "SYSTEM",
+        ModifiedDate: new Date(),
+      },
+      include: {
+        ConfigPosition: true,
+        PZ_UserRole: { include: { PZ_Role: true } },
+      },
+    });
+    return res.json(mapFullUser(updated));
+  } catch (err) {
+    console.error("Error in POST /api/users/:id/lock:", err);
+    return res.status(500).json({ message: "Failed to lock user" });
+  }
+});
+
+app.post("/api/users/:id/unlock", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) {
+    return res.status(400).json({ message: "Invalid user id" });
+  }
+
+  try {
+    const updated = await prisma.pZ_User.update({
+      where: { Id: id },
+      data: {
+        IsHide: false,
+        ModifiedBy: admin.email?.substring(0, 15) || "SYSTEM",
+        ModifiedDate: new Date(),
+      },
+      include: {
+        ConfigPosition: true,
+        PZ_UserRole: { include: { PZ_Role: true } },
+      },
+    });
+    return res.json(mapFullUser(updated));
+  } catch (err) {
+    console.error("Error in POST /api/users/:id/unlock:", err);
+    return res.status(500).json({ message: "Failed to unlock user" });
+  }
+});
+
+// Reset user account - currently clears stored password so they cannot log in until reset elsewhere
+app.post("/api/users/:id/reset", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) {
+    return res.status(400).json({ message: "Invalid user id" });
+  }
+
+  try {
+    const updated = await prisma.pZ_User.update({
+      where: { Id: id },
+      data: {
+        UserPassword: null,
+        ModifiedBy: admin.email?.substring(0, 15) || "SYSTEM",
+        ModifiedDate: new Date(),
+      },
+      include: {
+        ConfigPosition: true,
+        PZ_UserRole: { include: { PZ_Role: true } },
+      },
+    });
+    return res.json(mapFullUser(updated));
+  } catch (err) {
+    console.error("Error in POST /api/users/:id/reset:", err);
+    return res.status(500).json({ message: "Failed to reset user" });
+  }
+});
+
+app.post("/api/users/:id/activate", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) {
+    return res.status(400).json({ message: "Invalid user id" });
+  }
+
+  try {
+    const updated = await prisma.pZ_User.update({
+      where: { Id: id },
+      data: {
+        Active: true,
+        ModifiedBy: admin.email?.substring(0, 15) || "SYSTEM",
+        ModifiedDate: new Date(),
+      },
+      include: {
+        ConfigPosition: true,
+        PZ_UserRole: { include: { PZ_Role: true } },
+      },
+    });
+    return res.json(mapFullUser(updated));
+  } catch (err) {
+    console.error("Error in POST /api/users/:id/activate:", err);
+    return res.status(500).json({ message: "Failed to activate user" });
+  }
+});
+
+app.post("/api/users/:id/deactivate", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) {
+    return res.status(400).json({ message: "Invalid user id" });
+  }
+
+  try {
+    const updated = await prisma.pZ_User.update({
+      where: { Id: id },
+      data: {
+        Active: false,
+        ModifiedBy: admin.email?.substring(0, 15) || "SYSTEM",
+        ModifiedDate: new Date(),
+      },
+      include: {
+        ConfigPosition: true,
+        PZ_UserRole: { include: { PZ_Role: true } },
+      },
+    });
+    return res.json(mapFullUser(updated));
+  } catch (err) {
+    console.error("Error in POST /api/users/:id/deactivate:", err);
+    return res.status(500).json({ message: "Failed to deactivate user" });
+  }
+});
+
+// Approve route currently mirrors unlock semantics (un-hide user)
+app.post("/api/users/:id/approve", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) {
+    return res.status(400).json({ message: "Invalid user id" });
+  }
+
+  try {
+    const updated = await prisma.pZ_User.update({
+      where: { Id: id },
+      data: {
+        IsHide: false,
+        ModifiedBy: admin.email?.substring(0, 15) || "SYSTEM",
+        ModifiedDate: new Date(),
+      },
+      include: {
+        ConfigPosition: true,
+        PZ_UserRole: { include: { PZ_Role: true } },
+      },
+    });
+    return res.json(mapFullUser(updated));
+  } catch (err) {
+    console.error("Error in POST /api/users/:id/approve:", err);
+    return res.status(500).json({ message: "Failed to approve user" });
+  }
+});
+
+// Dedicated role-update endpoint used by the dropdown in the users table
+app.patch("/api/users/:id/role", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) {
+    return res.status(400).json({ message: "Invalid user id" });
+  }
+
+  const { role } = req.body ?? {};
+  if (!role || typeof role !== "string") {
+    return res.status(400).json({ message: "Role is required" });
+  }
+
+  const roleName = role.trim();
+
+  try {
+    const [user, dbRoleMaybe] = await prisma.$transaction([
+      prisma.pZ_User.update({
+        where: { Id: id },
+        data: {
+          IsAdmin: roleName === "Admin",
+          ModifiedBy: admin.email?.substring(0, 15) || "SYSTEM",
+          ModifiedDate: new Date(),
+        },
+        include: {
+          ConfigPosition: true,
+          PZ_UserRole: { include: { PZ_Role: true } },
+        },
+      }),
+      prisma.pZ_Role.findFirst({
+        where: { RoleName: roleName },
+      }),
+    ]);
+
+    let dbRole = dbRoleMaybe;
+    if (!dbRole) {
+      dbRole = await prisma.pZ_Role.create({
+        data: {
+          Id: await getNextManualId("PZ_Role"),
+          RoleName: roleName,
+        } as any,
+      });
+    }
+
+    const existingUserRole = await prisma.pZ_UserRole.findFirst({
+      where: { UserId: user.Id },
+    });
+
+    if (existingUserRole) {
+      await prisma.pZ_UserRole.update({
+        where: { Id: existingUserRole.Id },
+        data: {
+          RoleId: dbRole.Id,
+          ModifiedBy: admin.email?.substring(0, 15) || "SYSTEM",
+          ModifiedDate: new Date(),
+        } as any,
+      });
+    } else {
+      await prisma.pZ_UserRole.create({
+        data: {
+          UserId: user.Id,
+          RoleId: dbRole.Id,
+          CreatedBy: admin.email?.substring(0, 15) || "SYSTEM",
+          CreatedDate: new Date(),
+        } as any,
+      });
+    }
+
+    const refreshed = await prisma.pZ_User.findUnique({
+      where: { Id: user.Id },
+      include: {
+        ConfigPosition: true,
+        PZ_UserRole: { include: { PZ_Role: true } },
+      },
+    });
+
+    return res.json(mapFullUser(refreshed!));
+  } catch (err) {
+    console.error("Error in PATCH /api/users/:id/role:", err);
+    return res.status(500).json({ message: "Failed to update role" });
   }
 });
 

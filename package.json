@@ -10,7 +10,8 @@
     "start": "cross-env NODE_ENV=production node dist/index.cjs",
     "check": "tsc",
     "prisma:pull": "prisma db pull",
-    "prisma:generate": "prisma generate"
+    "prisma:generate": "prisma generate",
+    "db:seed": "prisma db seed"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.10.0",
@@ -111,6 +112,9 @@
     "tsx": "^4.20.5",
     "typescript": "5.6.3",
     "vite": "^7.1.9"
+  },
+  "prisma": {
+    "seed": "tsx prisma/seed.ts"
   },
   "optionalDependencies": {
     "bufferutil": "^4.0.8"

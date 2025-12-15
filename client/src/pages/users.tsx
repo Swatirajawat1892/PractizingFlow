@@ -62,7 +62,9 @@ import {
   Pencil,
   Eye,
   Users,
-  UserCog
+  UserCog,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -70,10 +72,22 @@ import { apiRequest } from "@/lib/queryClient";
 import type { User } from "@shared/schema";
 import { useAuth } from "@/hooks/useAuth";
 
+const USERS_ITEMS_PER_PAGE_OPTIONS = [10, 25, 50, 100];
+
+interface UsersApiResponse {
+  data: User[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
 export default function UsersPage() {
   const [searchTerm, setSearchTerm] = useState("");
   const [roleFilter, setRoleFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [itemsPerPage, setItemsPerPage] = useState<number>(10);
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
   const [isViewDialogOpen, setIsViewDialogOpen] = useState(false);
@@ -89,9 +103,60 @@ export default function UsersPage() {
     refetchAuth();
   }, [refetchAuth]);
 
-  const { data: users = [], isLoading } = useQuery<User[]>({
-    queryKey: ["/api/users"],
+  // Reset to first page whenever filters/search change
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, roleFilter, statusFilter]);
+
+  const handlePageChange = (page: number, totalPages: number) => {
+    if (page < 1 || (totalPages > 0 && page > totalPages)) return;
+    setCurrentPage(page);
+  };
+
+  const handleItemsPerPageChange = (value: string) => {
+    const nextSize = Number(value) || 10;
+    setItemsPerPage(nextSize);
+    setCurrentPage(1);
+  };
+
+  const { data: usersResponse, isLoading } = useQuery<UsersApiResponse>({
+    queryKey: ["/api/users", { page: currentPage, pageSize: itemsPerPage, searchTerm, roleFilter, statusFilter }],
+    queryFn: async ({ queryKey }) => {
+      const [base, params] = queryKey as [
+        string,
+        {
+          page: number;
+          pageSize: number;
+          searchTerm: string;
+          roleFilter: string;
+          statusFilter: string;
+        },
+      ];
+
+      const url = new URL(base, window.location.origin);
+      url.searchParams.set("page", String(params.page));
+      url.searchParams.set("pageSize", String(params.pageSize));
+
+      if (params.searchTerm && params.searchTerm.trim() !== "") {
+        url.searchParams.set("search", params.searchTerm.trim());
+      }
+      if (params.roleFilter && params.roleFilter !== "all") {
+        url.searchParams.set("role", params.roleFilter);
+      }
+      if (params.statusFilter && params.statusFilter !== "all") {
+        url.searchParams.set("status", params.statusFilter);
+      }
+
+      const res = await fetch(url.toString(), { credentials: "include" });
+      if (!res.ok) {
+        const text = (await res.text()) || res.statusText;
+        throw new Error(`${res.status}: ${text}`);
+      }
+      return (await res.json()) as UsersApiResponse;
+    },
   });
+
+  const users: User[] = usersResponse?.data ?? [];
 
   // Mutations
   const createUserMutation = useMutation({
@@ -240,25 +305,8 @@ export default function UsersPage() {
     },
   });
 
-  // Filtered users
-  const filteredUsers = users.filter(user => {
-    const matchesSearch =
-      (user.firstName || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (user.lastName || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (user.email || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (user.department || "").toLowerCase().includes(searchTerm.toLowerCase());
-
-    const matchesRole = roleFilter === "all" || user.role === roleFilter;
-
-    const matchesStatus =
-      statusFilter === "all" ||
-      (statusFilter === "active" && user.isActive !== false && !user.isLocked && user.isApproved !== false) ||
-      (statusFilter === "pending" && user.isApproved === false) ||
-      (statusFilter === "inactive" && user.isActive === false) ||
-      (statusFilter === "locked" && user.isLocked === true);
-
-    return matchesSearch && matchesRole && matchesStatus;
-  });
+  // Users are already filtered and paginated on the server based on search / role / status / page
+  const filteredUsers = users;
 
   const getUserName = (user: User) => {
     const name = [user.firstName, user.lastName].filter(Boolean).join(" ");
@@ -296,10 +344,13 @@ export default function UsersPage() {
   };
 
   // Stats
-  const totalUsers = users.length;
+  const totalUsers = usersResponse?.total ?? users.length;
   const activeUsers = users.filter(u => u.isActive !== false && !u.isLocked && u.isApproved !== false).length;
   const lockedUsers = users.filter(u => u.isLocked).length;
   const adminUsers = users.filter(u => u.role === 'Admin').length;
+  const totalPages = usersResponse?.totalPages ?? 0;
+  const startIndex = (currentPage - 1) * itemsPerPage;
+  const endIndex = startIndex + users.length;
 
   return (
     <div className="space-y-6">
@@ -416,7 +467,8 @@ export default function UsersPage() {
               </div>
             </div>
           ) : (
-            <Table>
+            <>
+              <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-[280px]">User</TableHead>
@@ -582,7 +634,88 @@ export default function UsersPage() {
                   </TableRow>
                 ))}
               </TableBody>
-            </Table>
+              </Table>
+              {/* Pagination - match Charges page style */}
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-4 mt-4 text-xs md:text-sm text-muted-foreground">
+                <div className="flex items-center gap-2">
+                  <span>Show</span>
+                  <Select
+                    value={String(itemsPerPage)}
+                    onValueChange={handleItemsPerPageChange}
+                  >
+                    <SelectTrigger className="w-[70px] h-8 cursor-pointer">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent className="cursor-pointer">
+                      {USERS_ITEMS_PER_PAGE_OPTIONS.map((option) => (
+                        <SelectItem
+                          className="cursor-pointer"
+                          key={option}
+                          value={String(option)}
+                        >
+                          {option}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <span>per page</span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span>
+                    Showing{" "}
+                    {totalUsers === 0 ? 0 : startIndex + 1} to{" "}
+                    {Math.min(endIndex, totalUsers)} of {totalUsers}
+                  </span>
+                  <div className="flex items-center gap-1 ml-4">
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      className="h-8 w-8 cursor-pointer"
+                      onClick={() => handlePageChange(currentPage - 1, totalPages)}
+                      disabled={currentPage === 1 || totalPages === 0}
+                      data-testid="button-prev-page"
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                    </Button>
+                    {Array.from({ length: Math.min(5, totalPages) }, (_, i) => {
+                      let pageNum: number;
+                      if (totalPages <= 5) {
+                        pageNum = i + 1;
+                      } else if (currentPage <= 3) {
+                        pageNum = i + 1;
+                      } else if (currentPage >= totalPages - 2) {
+                        pageNum = totalPages - 4 + i;
+                      } else {
+                        pageNum = currentPage - 2 + i;
+                      }
+                      return (
+                        <Button
+                          key={pageNum}
+                          variant={currentPage === pageNum ? "default" : "outline"}
+                          size="icon"
+                          className="h-8 w-8 cursor-pointer"
+                          onClick={() => handlePageChange(pageNum, totalPages)}
+                          data-testid={`button-page-${pageNum}`}
+                        >
+                          {pageNum}
+                        </Button>
+                      );
+                    })}
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      className="h-8 w-8 cursor-pointer"
+                      onClick={() => handlePageChange(currentPage + 1, totalPages)}
+                      disabled={currentPage === totalPages || totalPages === 0}
+                      data-testid="button-next-page"
+                    >
+                      <ChevronRight className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </>
           )}
         </CardContent>
       </Card>
