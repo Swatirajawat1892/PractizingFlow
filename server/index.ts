@@ -963,6 +963,56 @@ app.post("/api/auth/logout", (_req, res) => {
   return res.json({ message: "Logout successful" });
 });
 
+// Change password for the currently authenticated user
+app.post("/api/auth/change-password", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const { currentPassword, newPassword } = req.body ?? {};
+
+  if (!currentPassword || typeof currentPassword !== "string") {
+    return res.status(400).json({ message: "Current password is required" });
+  }
+  if (!newPassword || typeof newPassword !== "string") {
+    return res.status(400).json({ message: "New password is required" });
+  }
+  if (newPassword.length < 6) {
+    return res.status(400).json({ message: "New password must be at least 6 characters long" });
+  }
+
+  try {
+    const dbUser = await prisma.pZ_User.findUnique({
+      where: { Id: Number(user.id) },
+    });
+
+    if (!dbUser) {
+      return res.status(404).json({ message: "User not found" });
+    }
+
+    const isValid = await verifyPassword(dbUser, currentPassword);
+    if (!isValid) {
+      return res.status(400).json({ message: "Current password is incorrect" });
+    }
+
+    await prisma.pZ_User.update({
+      where: { Id: dbUser.Id },
+      data: {
+        UserPassword: Buffer.from(newPassword, "utf8"),
+        ModifiedBy: dbUser.UserName?.substring(0, 15) || "SELF",
+        ModifiedDate: new Date(),
+      } as any,
+    });
+
+    // Clear auth cookie so user must log in again with the new password
+    res.clearCookie(AUTH_COOKIE_NAME);
+
+    return res.json({ message: "Password changed successfully. Please log in again." });
+  } catch (err) {
+    console.error("Error in POST /api/auth/change-password:", err);
+    return res.status(500).json({ message: "Failed to change password" });
+  }
+});
+
 // --- Charges API using ChargesReportData view/table ---
 
 // Helper to enforce authentication for protected routes
