@@ -5,7 +5,7 @@ generator client {
 datasource db {
   provider = "sqlserver"
   url = env("DATABASE_URL")
-  // url      = "sqlserver://DESKTOP-3IMK2OM:1433;database=PI_DEMO_CLINIC;user={testdb};password={StrongPassw0rd!123};encrypt=true;trustServerCertificate=true"
+  // url = "sqlserver://DESKTOP-3IMK2OM:1433;database=PI_DEMO_CLINIC;user={testdb};password={StrongPassw0rd!123};encrypt=true;trustServerCertificate=true"
 }
 
 model ActionCategory {
@@ -81,6 +81,20 @@ model AdjustmentReasonCode {
   Practice      Practice  @relation(fields: [PracticeId], references: [Id], onUpdate: NoAction, map: "FK_AdjustmentReasonCode_Practice")
 
   @@unique([Code, ReasonCode, PracticeId], map: "IX_AdjustmentReasonCode")
+}
+
+/// Denial Rule configuration table for Denials Workbench
+model DenialRule {
+  Id        Int     @id(map: "PK_DenialRule") @default(autoincrement())
+  CarcCode  String  @db.VarChar(20)
+  RarcCode  String? @db.VarChar(20)
+  GroupCode String? @db.VarChar(5)
+
+  IsDenial  Boolean @default(true)
+  Category  String? @db.VarChar(100)
+  Priority  Int     @default(0)
+  Notes     String? @db.VarChar(2000)
+  IsActive  Boolean @default(true)
 }
 
 model AppSetting {

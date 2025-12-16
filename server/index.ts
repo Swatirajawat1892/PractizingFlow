@@ -1188,6 +1188,34 @@ function makeCarcRarcKey(carcCode: string, rarcCode: string | null | undefined) 
   return `${carc}|${rarc}`;
 }
 
+// --- Denial Rules configuration (backed by SQL table DenialRule) ---
+
+type DenialRuleRecord = {
+  id: number;
+  carcCode: string;
+  rarcCode: string | null;
+  groupCode: string | null;
+  isDenial: boolean;
+  category: string | null;
+  priority: number;
+  notes: string | null;
+  isActive: boolean;
+};
+
+function mapDenialRuleRow(row: any): DenialRuleRecord {
+  return {
+    id: row.Id,
+    carcCode: row.CarcCode,
+    rarcCode: row.RarcCode ?? null,
+    groupCode: row.GroupCode ?? null,
+    isDenial: row.IsDenial,
+    category: row.Category ?? null,
+    priority: row.Priority ?? 0,
+    notes: row.Notes ?? null,
+    isActive: row.IsActive,
+  };
+}
+
 // List charges (used by Dashboard, Charges list, etc.)
 app.get("/api/charges", async (req, res) => {
   const user = await requireAuth(req, res);
@@ -2176,6 +2204,248 @@ app.delete("/api/carc-rarc-actions/:id", async (req, res) => {
   } catch (err) {
     console.error("Error in DELETE /api/carc-rarc-actions/:id:", err);
     return res.status(500).json({ message: "Failed to delete action" });
+  }
+});
+
+// --- Denial Rules API (backed by SQL table DenialRule) ---
+
+// List denial rules with search, filters, and optional pagination
+app.get("/api/denial-rules", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const { search, denial, category, page, pageSize } = req.query;
+
+  const q = typeof search === "string" ? search.trim().toLowerCase() : "";
+  const denialFilter =
+    typeof denial === "string" && denial !== "" && denial !== "all"
+      ? denial
+      : "all";
+  const categoryFilter =
+    typeof category === "string" && category !== "" && category !== "_all"
+      ? category
+      : "";
+
+  const where: any = {};
+
+  if (q) {
+    where.OR = [
+      { CarcCode: { contains: q, mode: "insensitive" } },
+      { RarcCode: { contains: q, mode: "insensitive" } },
+      { Category: { contains: q, mode: "insensitive" } },
+      { Notes: { contains: q, mode: "insensitive" } },
+    ];
+  }
+
+  if (categoryFilter) {
+    where.Category = categoryFilter;
+  }
+
+  if (denialFilter === "denial") {
+    where.IsDenial = true;
+  } else if (denialFilter === "non-denial") {
+    where.IsDenial = false;
+  }
+
+  try {
+    const allRows = await (prisma as any).denialRule.findMany({
+      where,
+      orderBy: { Id: "asc" },
+    });
+
+    const all: DenialRuleRecord[] = allRows.map(mapDenialRuleRow);
+
+    const denialCount = all.filter(
+      (r) => r.isDenial && r.isActive,
+    ).length;
+    const nonDenialCount = all.filter(
+      (r) => !r.isDenial && r.isActive,
+    ).length;
+    const inactiveCount = all.filter((r) => !r.isActive).length;
+
+    // If a page is specified, return a paginated response with metadata.
+    if (typeof page === "string" && page.trim() !== "") {
+      const pageNum = Number(page) > 0 ? Number(page) : 1;
+      const limit =
+        typeof pageSize === "string" && Number(pageSize) > 0
+          ? Number(pageSize)
+          : 25;
+
+      const total = all.length;
+      const totalPages = total === 0 ? 1 : Math.ceil(total / limit);
+      const safePage = Math.min(Math.max(pageNum, 1), totalPages);
+      const start = (safePage - 1) * limit;
+      const data = all.slice(start, start + limit);
+
+      return res.json({
+        data,
+        total,
+        page: safePage,
+        pageSize: limit,
+        denialCount,
+        nonDenialCount,
+        inactiveCount,
+      });
+    }
+
+    // Backwards-compatible response (no pagination / metadata)
+    return res.json(all);
+  } catch (err) {
+    console.error("Error in GET /api/denial-rules:", err);
+    return res.status(500).json({ message: "Failed to load denial rules" });
+  }
+});
+
+// Create a new denial rule
+app.post("/api/denial-rules", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const body = req.body ?? {};
+  const carcCode = (body.carcCode ?? "").trim().toUpperCase();
+
+  if (!carcCode) {
+    return res
+      .status(400)
+      .json({ message: "carcCode is required to create a denial rule" });
+  }
+
+  try {
+    const created = await (prisma as any).denialRule.create({
+      data: {
+        CarcCode: carcCode,
+        RarcCode:
+          typeof body.rarcCode === "string" && body.rarcCode.trim() !== ""
+            ? body.rarcCode.trim().toUpperCase()
+            : null,
+        GroupCode:
+          typeof body.groupCode === "string" && body.groupCode.trim() !== ""
+            ? body.groupCode.trim().toUpperCase()
+            : null,
+        IsDenial: body.isDenial !== false,
+        Category:
+          typeof body.category === "string" && body.category.trim() !== ""
+            ? body.category.trim()
+            : null,
+        Priority:
+          typeof body.priority === "number" && Number.isFinite(body.priority)
+            ? body.priority
+            : 0,
+        Notes:
+          typeof body.notes === "string" && body.notes.trim() !== ""
+            ? body.notes.trim()
+            : null,
+        IsActive: body.isActive !== false,
+      },
+    });
+
+    return res.status(201).json(mapDenialRuleRow(created));
+  } catch (err) {
+    console.error("Error in POST /api/denial-rules:", err);
+    return res.status(500).json({ message: "Failed to create denial rule" });
+  }
+});
+
+// Update an existing denial rule
+app.patch("/api/denial-rules/:id", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) {
+    return res.status(400).json({ message: "Invalid denial rule id" });
+  }
+
+  const body = req.body ?? {};
+
+  try {
+    const current = await (prisma as any).denialRule.findUnique({
+      where: { Id: id },
+    });
+
+    if (!current) {
+      return res.status(404).json({ message: "Denial rule not found" });
+    }
+
+    const updated = await (prisma as any).denialRule.update({
+      where: { Id: id },
+      data: {
+        CarcCode:
+          typeof body.carcCode === "string" && body.carcCode.trim() !== ""
+            ? body.carcCode.trim().toUpperCase()
+            : current.CarcCode,
+        RarcCode:
+          typeof body.rarcCode === "string"
+            ? body.rarcCode.trim() === ""
+              ? null
+              : body.rarcCode.trim().toUpperCase()
+            : current.RarcCode,
+        GroupCode:
+          typeof body.groupCode === "string"
+            ? body.groupCode.trim() === ""
+              ? null
+              : body.groupCode.trim().toUpperCase()
+            : current.GroupCode,
+        IsDenial:
+          typeof body.isDenial === "boolean"
+            ? body.isDenial
+            : current.IsDenial,
+        Category:
+          typeof body.category === "string"
+            ? body.category.trim() === ""
+              ? null
+              : body.category.trim()
+            : current.Category,
+        Priority:
+          typeof body.priority === "number" && Number.isFinite(body.priority)
+            ? body.priority
+            : current.Priority,
+        Notes:
+          typeof body.notes === "string"
+            ? body.notes.trim() === ""
+              ? null
+              : body.notes.trim()
+            : current.Notes,
+        IsActive:
+          typeof body.isActive === "boolean"
+            ? body.isActive
+            : current.IsActive,
+      },
+    });
+
+    return res.json(mapDenialRuleRow(updated));
+  } catch (err) {
+    console.error("Error in PATCH /api/denial-rules/:id:", err);
+    return res.status(500).json({ message: "Failed to update denial rule" });
+  }
+});
+
+// Delete a denial rule
+app.delete("/api/denial-rules/:id", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) {
+    return res.status(400).json({ message: "Invalid denial rule id" });
+  }
+
+  try {
+    const existing = await (prisma as any).denialRule.findUnique({
+      where: { Id: id },
+    });
+
+    if (!existing) {
+      return res.status(404).json({ message: "Denial rule not found" });
+    }
+
+    await (prisma as any).denialRule.delete({
+      where: { Id: id },
+    });
+    return res.status(204).end();
+  } catch (err) {
+    console.error("Error in DELETE /api/denial-rules/:id:", err);
+    return res.status(500).json({ message: "Failed to delete denial rule" });
   }
 });
 

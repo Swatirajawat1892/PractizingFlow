@@ -1,15 +1,18 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { 
-  Plus, 
-  Pencil, 
+import {
+  Plus,
+  Pencil,
   Trash2,
   Search,
   Filter,
   AlertTriangle,
   CheckCircle,
   XCircle,
-  Info
+  Info,
+  Loader2,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -61,6 +64,16 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import type { DenialRule, Carc, Rarc } from "@shared/schema";
 
+type DenialRulesApiResponse = {
+  data: DenialRule[];
+  total: number;
+  page: number;
+  pageSize: number;
+  denialCount: number;
+  nonDenialCount: number;
+  inactiveCount: number;
+};
+
 const CATEGORIES = [
   "Contractual Adjustment",
   "Medical Necessity",
@@ -82,12 +95,16 @@ const GROUP_CODES = [
   { code: "CR", label: "Correction/Reversal" },
 ];
 
+const PAGE_SIZE_OPTIONS = [10, 25, 50, 100];
+
 export default function DenialRulesPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState("");
   const [filterDenialOnly, setFilterDenialOnly] = useState<boolean | null>(null);
   const [filterCategory, setFilterCategory] = useState<string>("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   
   // Dialog state
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -106,11 +123,51 @@ export default function DenialRulesPage() {
   // Delete confirmation
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DenialRule | null>(null);
+  const [updatingRuleIds, setUpdatingRuleIds] = useState<Set<number>>(new Set());
 
   // Queries
-  const { data: rules = [], isLoading: rulesLoading } = useQuery<DenialRule[]>({
-    queryKey: ["/api/denial-rules"],
+  const {
+    data: rulesResponse,
+    isLoading: rulesLoading,
+  } = useQuery<DenialRulesApiResponse>({
+    queryKey: [
+      "/api/denial-rules",
+      { page, pageSize, searchQuery, filterDenialOnly, filterCategory },
+    ],
+    queryFn: async () => {
+      const params = new URLSearchParams();
+      params.set("page", String(page));
+      params.set("pageSize", String(pageSize));
+      const trimmedSearch = searchQuery.trim();
+      if (trimmedSearch) {
+        params.set("search", trimmedSearch);
+      }
+      if (filterDenialOnly === null) {
+        params.set("denial", "all");
+      } else {
+        params.set("denial", filterDenialOnly ? "denial" : "non-denial");
+      }
+      if (filterCategory) {
+        params.set("category", filterCategory);
+      }
+
+      const res = await apiRequest(
+        "GET",
+        `/api/denial-rules?${params.toString()}`,
+      );
+      return res.json();
+    },
   });
+
+  const rules: DenialRule[] = rulesResponse?.data ?? [];
+  const totalRules = rulesResponse?.total ?? 0;
+  const denialCount = rulesResponse?.denialCount ?? 0;
+  const nonDenialCount = rulesResponse?.nonDenialCount ?? 0;
+  const inactiveCount = rulesResponse?.inactiveCount ?? 0;
+
+  const totalPages =
+    totalRules > 0 ? Math.ceil(totalRules / pageSize) : 0;
+  const startIndex = (page - 1) * pageSize;
 
   const { data: carcs = [] } = useQuery<Carc[]>({
     queryKey: ["/api/carc"],
@@ -252,24 +309,17 @@ export default function DenialRulesPage() {
     return rarc?.description || "";
   };
 
-  // Filter rules
-  const filteredRules = rules.filter(rule => {
-    const matchesSearch = 
-      rule.carcCode.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (rule.rarcCode?.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (rule.category?.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (rule.notes?.toLowerCase().includes(searchQuery.toLowerCase()));
-    
-    const matchesDenialFilter = filterDenialOnly === null || rule.isDenial === filterDenialOnly;
-    const matchesCategoryFilter = !filterCategory || rule.category === filterCategory;
+  const handlePageChange = (newPage: number) => {
+    if (newPage < 1) return;
+    if (totalPages > 0 && newPage > totalPages) return;
+    setPage(newPage);
+  };
 
-    return matchesSearch && matchesDenialFilter && matchesCategoryFilter;
-  });
-
-  // Stats
-  const denialCount = rules.filter(r => r.isDenial && r.isActive).length;
-  const nonDenialCount = rules.filter(r => !r.isDenial && r.isActive).length;
-  const inactiveCount = rules.filter(r => !r.isActive).length;
+  const handlePageSizeChange = (value: string) => {
+    const nextSize = Number(value) || 10;
+    setPageSize(nextSize);
+    setPage(1);
+  };
 
   return (
     <div className="space-y-6">
@@ -345,7 +395,10 @@ export default function DenialRulesPage() {
                   placeholder="Search CARC, RARC, notes..."
                   className="pl-9 cursor-pointer"
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setPage(1);
+                  }}
                   data-testid="input-search"
                 />
               </div>
@@ -353,8 +406,17 @@ export default function DenialRulesPage() {
             <div>
               <Label>Denial Status</Label>
               <Select
-                value={filterDenialOnly === null ? "all" : filterDenialOnly ? "denial" : "non-denial"}
-                onValueChange={(v) => setFilterDenialOnly(v === "all" ? null : v === "denial")}
+                value={
+                  filterDenialOnly === null
+                    ? "all"
+                    : filterDenialOnly
+                    ? "denial"
+                    : "non-denial"
+                }
+                onValueChange={(v) => {
+                  setFilterDenialOnly(v === "all" ? null : v === "denial");
+                  setPage(1);
+                }}
               >
                 <SelectTrigger data-testid="select-denial-filter" className="cursor-pointer">
                   <SelectValue placeholder="All" />
@@ -368,7 +430,13 @@ export default function DenialRulesPage() {
             </div>
             <div>
               <Label>Category</Label>
-              <Select value={filterCategory || "_all"} onValueChange={(v) => setFilterCategory(v === "_all" ? "" : v)}>
+              <Select
+                value={filterCategory || "_all"}
+                onValueChange={(v) => {
+                  setFilterCategory(v === "_all" ? "" : v);
+                  setPage(1);
+                }}
+              >
                 <SelectTrigger data-testid="select-category-filter" className="cursor-pointer">
                   <SelectValue placeholder="All Categories" />
                 </SelectTrigger>
@@ -387,6 +455,7 @@ export default function DenialRulesPage() {
                   setSearchQuery("");
                   setFilterDenialOnly(null);
                   setFilterCategory("");
+                  setPage(1);
                 }}
                 data-testid="button-clear-filters"
                 className="cursor-pointer"
@@ -400,10 +469,10 @@ export default function DenialRulesPage() {
 
       {/* Rules Table */}
       <Card>
-        <CardHeader>
+          <CardHeader>
           <CardTitle>Denial Classification Rules</CardTitle>
           <CardDescription>
-            {filteredRules.length} of {rules.length} rules
+            Showing {rules.length} of {totalRules} rules
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -411,16 +480,18 @@ export default function DenialRulesPage() {
             <div className="flex justify-center py-8">
               <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
             </div>
-          ) : filteredRules.length === 0 ? (
+          ) : totalRules === 0 ? (
             <div className="text-center py-8 text-muted-foreground">
-              {rules.length === 0 ? (
+              {searchQuery || filterDenialOnly !== null || filterCategory ? (
+                <p>No rules match your search criteria.</p>
+              ) : (
                 <>
                   <AlertTriangle className="h-12 w-12 mx-auto mb-4 opacity-50" />
                   <p>No denial rules configured yet.</p>
-                  <p className="text-sm mt-2">Click "Add Rule" to create your first denial classification rule.</p>
+                  <p className="text-sm mt-2">
+                    Click "Add Rule" to create your first denial classification rule.
+                  </p>
                 </>
-              ) : (
-                <p>No rules match your search criteria.</p>
               )}
             </div>
           ) : (
@@ -439,7 +510,7 @@ export default function DenialRulesPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filteredRules.map((rule) => (
+                  {rules.map((rule) => (
                     <TableRow key={rule.id} data-testid={`row-rule-${rule.id}`}>
                       <TableCell className="font-mono font-medium">
                         <TooltipProvider>
@@ -500,11 +571,35 @@ export default function DenialRulesPage() {
                         )}
                       </TableCell>
                       <TableCell className="text-center">
-                        <Switch
-                          checked={rule.isDenial}
-                          onCheckedChange={(checked) => toggleDenialMutation.mutate({ id: rule.id, isDenial: checked })}
-                          data-testid={`switch-denial-${rule.id}`}
-                        />
+                        <div className="flex items-center justify-center gap-2">
+                          {updatingRuleIds.has(rule.id) && (
+                            <Loader2 className="h-4 w-4 text-muted-foreground animate-spin" />
+                          )}
+                          <Switch
+                            checked={rule.isDenial}
+                            onCheckedChange={(checked) => {
+                              setUpdatingRuleIds((prev) => {
+                                const next = new Set(prev);
+                                next.add(rule.id);
+                                return next;
+                              });
+                              toggleDenialMutation.mutate(
+                                { id: rule.id, isDenial: checked },
+                                {
+                                  onSettled: () => {
+                                    setUpdatingRuleIds((prev) => {
+                                      const next = new Set(prev);
+                                      next.delete(rule.id);
+                                      return next;
+                                    });
+                                  },
+                                },
+                              );
+                            }}
+                            disabled={updatingRuleIds.has(rule.id)}
+                            data-testid={`switch-denial-${rule.id}`}
+                          />
+                        </div>
                       </TableCell>
                       <TableCell className="text-center">
                         <Badge variant={rule.isActive ? "default" : "secondary"}>
@@ -540,6 +635,92 @@ export default function DenialRulesPage() {
                   ))}
                 </TableBody>
               </Table>
+            </div>
+          )}
+
+          {/* Pagination */}
+          {totalRules > 0 && (
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-4 mt-4">
+              <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                <span>Show</span>
+                <Select
+                  value={String(pageSize)}
+                  onValueChange={handlePageSizeChange}
+                >
+                  <SelectTrigger className="w-[70px] h-8 cursor-pointer">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="cursor-pointer">
+                    {PAGE_SIZE_OPTIONS.map((option) => (
+                      <SelectItem
+                        className="cursor-pointer"
+                        key={option}
+                        value={String(option)}
+                      >
+                        {option}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <span>per page</span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="text-sm text-muted-foreground">
+                  Showing {totalRules === 0 ? 0 : startIndex + 1} to{" "}
+                  {Math.min(startIndex + rules.length, totalRules)} of{" "}
+                  {totalRules}
+                </span>
+                <div className="flex items-center gap-1 ml-4">
+                  <Button
+                    variant="outline"
+                    size="icon"
+                    className="h-8 w-8 cursor-pointer"
+                    onClick={() => handlePageChange(page - 1)}
+                    disabled={page === 1}
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </Button>
+                  {Array.from(
+                    { length: Math.min(5, totalPages) },
+                    (_, i) => {
+                      let pageNum: number;
+                      if (totalPages <= 5) {
+                        pageNum = i + 1;
+                      } else if (page <= 3) {
+                        pageNum = i + 1;
+                      } else if (page >= totalPages - 2) {
+                        pageNum = totalPages - 4 + i;
+                      } else {
+                        pageNum = page - 2 + i;
+                      }
+
+                      return (
+                        <Button
+                          key={pageNum}
+                          variant={
+                            page === pageNum ? "default" : "outline"
+                          }
+                          size="icon"
+                          className="h-8 w-8 cursor-pointer"
+                          onClick={() => handlePageChange(pageNum)}
+                        >
+                          {pageNum}
+                        </Button>
+                      );
+                    },
+                  )}
+                  <Button
+                    variant="outline"
+                    size="icon"
+                    className="h-8 w-8 cursor-pointer"
+                    onClick={() => handlePageChange(page + 1)}
+                    disabled={page === totalPages || totalPages === 0}
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </Button>
+                </div>
+              </div>
             </div>
           )}
         </CardContent>
