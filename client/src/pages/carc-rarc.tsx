@@ -1,21 +1,23 @@
 import { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { 
-  Plus, 
-  Pencil, 
-  Trash2, 
-  Check, 
+import {
+  Plus,
+  Pencil,
+  Trash2,
+  Check,
   X,
   Search,
   Link2,
   Zap,
   ChevronDown,
   ChevronUp,
+  ChevronLeft,
+  ChevronRight,
   Sparkles,
   Filter,
   AlertTriangle,
   Info,
-  Loader2
+  Loader2,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -72,7 +74,9 @@ import {
 } from "@/components/ui/tooltip";
 import type { Carc, Rarc, CarcRarcAction, CarcRarcLink } from "@shared/schema";
 
-type LinkWithActions = CarcRarcLink & { 
+const ITEMS_PER_PAGE_OPTIONS = [10, 25, 50, 100];
+
+type LinkWithActions = CarcRarcLink & {
   actions: CarcRarcAction[];
   carcDescription?: string;
   rarcDescription?: string;
@@ -83,21 +87,21 @@ export default function CarcRarcPage() {
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState("carc");
   const [searchQuery, setSearchQuery] = useState("");
-  
+
   // CARC Dialog state
   const [carcDialogOpen, setCarcDialogOpen] = useState(false);
   const [editingCarc, setEditingCarc] = useState<Carc | null>(null);
   const [carcForm, setCarcForm] = useState({ carcCode: "", description: "", isActive: true, sourceVersion: "" });
-  
+
   // RARC Dialog state
   const [rarcDialogOpen, setRarcDialogOpen] = useState(false);
   const [editingRarc, setEditingRarc] = useState<Rarc | null>(null);
   const [rarcForm, setRarcForm] = useState({ rarcCode: "", description: "", isActive: true, sourceVersion: "" });
-  
+
   // Delete confirmation
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ type: "carc" | "rarc"; code: string } | null>(null);
-  
+
   // Action Dialog state
   const [actionDialogOpen, setActionDialogOpen] = useState(false);
   const [selectedCarcRarc, setSelectedCarcRarc] = useState<{ carcCode: string; rarcCode: string } | null>(null);
@@ -109,18 +113,83 @@ export default function CarcRarcPage() {
   const [denialFilter, setDenialFilter] = useState<string>("all");
   const [expandedLinks, setExpandedLinks] = useState<Set<string>>(new Set());
   const [aiLoadingLinks, setAiLoadingLinks] = useState<Set<string>>(new Set());
+  const [deletingActionIds, setDeletingActionIds] = useState<Set<number>>(new Set());
+  const [updatingLinks, setUpdatingLinks] = useState<Set<string>>(new Set());
+  const [carcPage, setCarcPage] = useState(1);
+  const [carcPageSize, setCarcPageSize] = useState(10);
+  const [rarcPage, setRarcPage] = useState(1);
+  const [rarcPageSize, setRarcPageSize] = useState(10);
+  const [comboPage, setComboPage] = useState(1);
+  const [comboPageSize, setComboPageSize] = useState(10);
 
   // Queries
-  const { data: carcs = [], isLoading: carcsLoading } = useQuery<Carc[]>({
-    queryKey: ["/api/carc"],
+  const {
+    data: carcsResponse,
+    isLoading: carcsLoading,
+  } = useQuery<{ data: Carc[]; total: number; page: number; pageSize: number; totalPages: number }>({
+    queryKey: ["/api/carc", carcPage, carcPageSize, searchQuery],
+    queryFn: async ({ queryKey }) => {
+      const [, page, pageSize, search] = queryKey as [string, number, number, string];
+      const params = new URLSearchParams();
+      params.set("page", String(page));
+      params.set("pageSize", String(pageSize));
+      if (search.trim()) {
+        params.set("search", search.trim());
+      }
+      const res = await apiRequest("GET", `/api/carc?${params.toString()}`);
+      return res.json();
+    },
   });
 
-  const { data: rarcs = [], isLoading: rarcsLoading } = useQuery<Rarc[]>({
-    queryKey: ["/api/rarc"],
+  const {
+    data: rarcsResponse,
+    isLoading: rarcsLoading,
+  } = useQuery<{ data: Rarc[]; total: number; page: number; pageSize: number; totalPages: number }>({
+    queryKey: ["/api/rarc", rarcPage, rarcPageSize, searchQuery],
+    queryFn: async ({ queryKey }) => {
+      const [, page, pageSize, search] = queryKey as [string, number, number, string];
+      const params = new URLSearchParams();
+      params.set("page", String(page));
+      params.set("pageSize", String(pageSize));
+      if (search.trim()) {
+        params.set("search", search.trim());
+      }
+      const res = await apiRequest("GET", `/api/rarc?${params.toString()}`);
+      return res.json();
+    },
   });
+
+  const carcs: Carc[] = carcsResponse?.data ?? [];
+  const carcsTotal = carcsResponse?.total ?? 0;
+  const carcsTotalPages = carcsResponse?.totalPages ?? 0;
+
+  const rarcs: Rarc[] = rarcsResponse?.data ?? [];
+  const rarcsTotal = rarcsResponse?.total ?? 0;
+  const rarcsTotalPages = rarcsResponse?.totalPages ?? 0;
 
   const { data: links = [], isLoading: linksLoading } = useQuery<LinkWithActions[]>({
-    queryKey: ["/api/carc-rarc-links/with-actions"],
+    queryKey: ["/api/carc-rarc-links/with-actions", comboSearchQuery, groupFilter, denialFilter],
+    queryFn: async ({ queryKey }) => {
+      const [, search, group, denial] = queryKey as [string, string, string, string];
+      const params = new URLSearchParams();
+      if (search.trim()) {
+        params.set("search", search.trim());
+      }
+      if (group && group !== "all") {
+        params.set("group", group);
+      }
+      if (denial && denial !== "all") {
+        params.set("denial", denial);
+      }
+      const qs = params.toString();
+      const res = await apiRequest(
+        "GET",
+        qs
+          ? `/api/carc-rarc-links/with-actions?${qs}`
+          : `/api/carc-rarc-links/with-actions`,
+      );
+      return res.json();
+    },
   });
 
   // Mutations
@@ -363,15 +432,9 @@ export default function CarcRarcPage() {
     }
   };
 
-  const filteredCarcs = carcs.filter(c => 
-    c.carcCode.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    c.description.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  const filteredCarcs = carcs;
 
-  const filteredRarcs = rarcs.filter(r => 
-    r.rarcCode.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    r.description.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  const filteredRarcs = rarcs;
 
   // Helper functions for Combinations tab
   const getCarcGroup = (carcCode: string): string => {
@@ -406,30 +469,50 @@ export default function CarcRarcPage() {
   };
 
   const handleDenialToggle = (link: LinkWithActions, isDenial: boolean) => {
-    updateLinkMutation.mutate({
-      carcCode: link.carcCode,
-      rarcCode: link.rarcCode,
-      data: { isDenial },
-    });
+    const linkKey = `${link.carcCode}-${link.rarcCode}`;
+    setUpdatingLinks((prev) => new Set(prev).add(linkKey));
+
+    updateLinkMutation.mutate(
+      {
+        carcCode: link.carcCode,
+        rarcCode: link.rarcCode,
+        data: { isDenial },
+      },
+      {
+        onSettled: () => {
+          setUpdatingLinks((prev) => {
+            const next = new Set(prev);
+            next.delete(linkKey);
+            return next;
+          });
+        },
+      },
+    );
   };
 
-  const filteredLinks = useMemo(() => {
-    return links.filter(link => {
-      const matchesSearch = comboSearchQuery === "" ||
-        link.carcCode.toLowerCase().includes(comboSearchQuery.toLowerCase()) ||
-        link.rarcCode.toLowerCase().includes(comboSearchQuery.toLowerCase()) ||
-        (link.carcDescription?.toLowerCase().includes(comboSearchQuery.toLowerCase()) ?? false) ||
-        (link.rarcDescription?.toLowerCase().includes(comboSearchQuery.toLowerCase()) ?? false);
+  const handleCarcPageSizeChange = (value: string) => {
+    setCarcPageSize(Number(value));
+    setCarcPage(1);
+  };
 
-      const matchesGroup = groupFilter === "all" || getCarcGroup(link.carcCode) === groupFilter;
-      
-      const matchesDenial = denialFilter === "all" ||
-        (denialFilter === "denial" && link.isDenial === true) ||
-        (denialFilter === "non-denial" && link.isDenial !== true);
+  const handleRarcPageSizeChange = (value: string) => {
+    setRarcPageSize(Number(value));
+    setRarcPage(1);
+  };
 
-      return matchesSearch && matchesGroup && matchesDenial;
-    });
-  }, [links, comboSearchQuery, groupFilter, denialFilter]);
+  const handleComboPageSizeChange = (value: string) => {
+    setComboPageSize(Number(value));
+    setComboPage(1);
+  };
+
+  const filteredLinks = links;
+
+  const combosTotal = filteredLinks.length;
+  const combosTotalPages =
+    combosTotal === 0 ? 0 : Math.ceil(combosTotal / comboPageSize);
+  const combosStartIndex = (comboPage - 1) * comboPageSize;
+  const combosEndIndex = combosStartIndex + comboPageSize;
+  const pagedLinks = filteredLinks.slice(combosStartIndex, combosEndIndex);
 
   return (
     <div className="space-y-6">
@@ -463,17 +546,18 @@ export default function CarcRarcPage() {
               </div>
             </CardHeader>
             <CardContent>
-              <div className="mb-4">
-                <div className="relative max-w-sm">
-                  <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                  <Input
-                    placeholder="Search CARC codes..."
-                    className="pl-9"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    data-testid="input-search-carc"
-                  />
-                </div>
+              <div className="relative max-w-sm w-full">
+                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                <Input
+                  placeholder="Search CARC codes..."
+                  className="pl-9"
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setCarcPage(1);
+                  }}
+                  data-testid="input-search-carc"
+                />
               </div>
 
               {carcsLoading ? (
@@ -485,51 +569,149 @@ export default function CarcRarcPage() {
                   <p>No CARC codes found. Add your first CARC code to get started.</p>
                 </div>
               ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="w-[100px]">Code</TableHead>
-                      <TableHead>Description</TableHead>
-                      <TableHead className="w-[100px]">Status</TableHead>
-                      <TableHead className="w-[120px]">Actions</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {filteredCarcs.map((carc) => (
-                      <TableRow key={carc.carcCode} data-testid={`row-carc-${carc.carcCode}`}>
-                        <TableCell className="font-medium">{carc.carcCode}</TableCell>
-                        <TableCell className="max-w-[400px] truncate">{carc.description}</TableCell>
-                        <TableCell>
-                          <Badge variant={carc.isActive ? "default" : "secondary"}>
-                            {carc.isActive ? "Active" : "Inactive"}
-                          </Badge>
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex gap-2">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => openCarcEdit(carc)}
-                              data-testid={`button-edit-carc-${carc.carcCode}`}
-                              className="cursor-pointer"
-                            >
-                              <Pencil className="h-4 w-4" />
-                            </Button>
-                            <Button 
-                              variant="ghost" 
-                              size="sm" 
-                              className="text-destructive cursor-pointer"
-                              onClick={() => { setDeleteTarget({ type: "carc", code: carc.carcCode }); setDeleteConfirmOpen(true); }}
-                              data-testid={`button-delete-carc-${carc.carcCode}`}
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </Button>
-                          </div>
-                        </TableCell>
+                <>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead className="w-[100px]">Code</TableHead>
+                        <TableHead>Description</TableHead>
+                        <TableHead className="w-[100px]">Status</TableHead>
+                        <TableHead className="w-[120px]">Actions</TableHead>
                       </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+                    </TableHeader>
+                    <TableBody>
+                      {filteredCarcs.map((carc) => (
+                        <TableRow
+                          key={carc.carcCode}
+                          data-testid={`row-carc-${carc.carcCode}`}
+                        >
+                          <TableCell className="font-medium">{carc.carcCode}</TableCell>
+                          <TableCell className="max-w-[400px] truncate">
+                            {carc.description}
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant={carc.isActive ? "default" : "secondary"}>
+                              {carc.isActive ? "Active" : "Inactive"}
+                            </Badge>
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex gap-2">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => openCarcEdit(carc)}
+                                data-testid={`button-edit-carc-${carc.carcCode}`}
+                                className="cursor-pointer"
+                              >
+                                <Pencil className="h-4 w-4" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="text-destructive cursor-pointer"
+                                onClick={() => {
+                                  setDeleteTarget({ type: "carc", code: carc.carcCode });
+                                  setDeleteConfirmOpen(true);
+                                }}
+                                data-testid={`button-delete-carc-${carc.carcCode}`}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                  <div className="flex flex-col sm:flex-row items-center justify-between gap-4 mt-4 text-sm text-muted-foreground">
+                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                      <span>Show</span>
+                      <Select
+                        value={String(carcPageSize)}
+                        onValueChange={handleCarcPageSizeChange}
+                      >
+                        <SelectTrigger className="w-[70px] h-8 cursor-pointer">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent className="cursor-pointer">
+                          {ITEMS_PER_PAGE_OPTIONS.map((option) => (
+                            <SelectItem
+                              className="cursor-pointer"
+                              key={option}
+                              value={String(option)}
+                            >
+                              {option}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <span>per page</span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <span>
+                        Showing{" "}
+                        {carcsTotal === 0
+                          ? 0
+                          : (carcPage - 1) * carcPageSize + 1}{" "}
+                        to {Math.min(carcPage * carcPageSize, carcsTotal)} of{" "}
+                        {carcsTotal}
+                      </span>
+
+                      <Button
+                        variant="outline"
+                        size="icon"
+                        className="h-8 w-8 cursor-pointer"
+                        onClick={() => setCarcPage((p) => Math.max(1, p - 1))}
+                        disabled={carcPage === 1}
+                      >
+                        <ChevronLeft className="h-4 w-4" />
+                      </Button>
+                      {Array.from(
+                        { length: Math.min(5, carcsTotalPages) },
+                        (_, i) => {
+                          let pageNum;
+                          if (carcsTotalPages <= 5) {
+                            pageNum = i + 1;
+                          } else if (carcPage <= 3) {
+                            pageNum = i + 1;
+                          } else if (carcPage >= carcsTotalPages - 2) {
+                            pageNum = carcsTotalPages - 4 + i;
+                          } else {
+                            pageNum = carcPage - 2 + i;
+                          }
+                          return (
+                            <Button
+                              key={pageNum}
+                              variant={
+                                carcPage === pageNum ? "default" : "outline"
+                              }
+                              size="icon"
+                              className="h-8 w-8 cursor-pointer"
+                              onClick={() => setCarcPage(pageNum)}
+                            >
+                              {pageNum}
+                            </Button>
+                          );
+                        },
+                      )}
+                      <Button
+                        variant="outline"
+                        size="icon"
+                        className="h-8 w-8 cursor-pointer"
+                        onClick={() =>
+                          setCarcPage((p) =>
+                            carcsTotalPages === 0
+                              ? p
+                              : Math.min(carcsTotalPages, p + 1),
+                          )
+                        }
+                        disabled={carcPage === carcsTotalPages || carcsTotalPages === 0}
+                      >
+                        <ChevronRight className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  </div>
+                </>
               )}
             </CardContent>
           </Card>
@@ -551,19 +733,19 @@ export default function CarcRarcPage() {
               </div>
             </CardHeader>
             <CardContent>
-              <div className="mb-4">
-                <div className="relative max-w-sm">
-                  <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                  <Input
-                    placeholder="Search RARC codes..."
-                    className="pl-9"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    data-testid="input-search-rarc"
-                  />
-                </div>
+              <div className="relative max-w-sm w-full">
+                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                <Input
+                  placeholder="Search RARC codes..."
+                  className="pl-9"
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setRarcPage(1);
+                  }}
+                  data-testid="input-search-rarc"
+                />
               </div>
-
               {rarcsLoading ? (
                 <div className="flex justify-center py-8">
                   <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
@@ -573,51 +755,148 @@ export default function CarcRarcPage() {
                   <p>No RARC codes found. Add your first RARC code to get started.</p>
                 </div>
               ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="w-[100px]">Code</TableHead>
-                      <TableHead>Description</TableHead>
-                      <TableHead className="w-[100px]">Status</TableHead>
-                      <TableHead className="w-[120px]">Actions</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {filteredRarcs.map((rarc) => (
-                      <TableRow key={rarc.rarcCode} data-testid={`row-rarc-${rarc.rarcCode}`}>
-                        <TableCell className="font-medium">{rarc.rarcCode}</TableCell>
-                        <TableCell className="max-w-[400px] truncate">{rarc.description}</TableCell>
-                        <TableCell>
-                          <Badge variant={rarc.isActive ? "default" : "secondary"}>
-                            {rarc.isActive ? "Active" : "Inactive"}
-                          </Badge>
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex gap-2">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => openRarcEdit(rarc)}
-                              data-testid={`button-edit-rarc-${rarc.rarcCode}`}
-                              className="cursor-pointer"
-                            >
-                              <Pencil className="h-4 w-4" />
-                            </Button>
-                            <Button 
-                              variant="ghost" 
-                              size="sm" 
-                              className="text-destructive cursor-pointer"
-                              onClick={() => { setDeleteTarget({ type: "rarc", code: rarc.rarcCode }); setDeleteConfirmOpen(true); }}
-                              data-testid={`button-delete-rarc-${rarc.rarcCode}`}
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </Button>
-                          </div>
-                        </TableCell>
+                <>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead className="w-[100px]">Code</TableHead>
+                        <TableHead>Description</TableHead>
+                        <TableHead className="w-[100px]">Status</TableHead>
+                        <TableHead className="w-[120px]">Actions</TableHead>
                       </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+                    </TableHeader>
+                    <TableBody>
+                      {filteredRarcs.map((rarc) => (
+                        <TableRow
+                          key={rarc.rarcCode}
+                          data-testid={`row-rarc-${rarc.rarcCode}`}
+                        >
+                          <TableCell className="font-medium">{rarc.rarcCode}</TableCell>
+                          <TableCell className="max-w-[400px] truncate">
+                            {rarc.description}
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant={rarc.isActive ? "default" : "secondary"}>
+                              {rarc.isActive ? "Active" : "Inactive"}
+                            </Badge>
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex gap-2">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => openRarcEdit(rarc)}
+                                data-testid={`button-edit-rarc-${rarc.rarcCode}`}
+                                className="cursor-pointer"
+                              >
+                                <Pencil className="h-4 w-4" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="text-destructive cursor-pointer"
+                                onClick={() => {
+                                  setDeleteTarget({ type: "rarc", code: rarc.rarcCode });
+                                  setDeleteConfirmOpen(true);
+                                }}
+                                data-testid={`button-delete-rarc-${rarc.rarcCode}`}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                  <div className="flex flex-col sm:flex-row items-center justify-between gap-4 mt-4 text-sm text-muted-foreground">
+                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                      <span>Show</span>
+                      <Select
+                        value={String(rarcPageSize)}
+                        onValueChange={handleRarcPageSizeChange}
+                      >
+                        <SelectTrigger className="w-[70px] h-8 cursor-pointer">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent className="cursor-pointer">
+                          {ITEMS_PER_PAGE_OPTIONS.map((option) => (
+                            <SelectItem
+                              className="cursor-pointer"
+                              key={option}
+                              value={String(option)}
+                            >
+                              {option}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <span>per page</span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <span>
+                        Showing{" "}
+                        {rarcsTotal === 0
+                          ? 0
+                          : (rarcPage - 1) * rarcPageSize + 1}{" "}
+                        to {Math.min(rarcPage * rarcPageSize, rarcsTotal)} of{" "}
+                        {rarcsTotal}
+                      </span>
+                      <Button
+                        variant="outline"
+                        size="icon"
+                        className="h-8 w-8 cursor-pointer"
+                        onClick={() => setRarcPage((p) => Math.max(1, p - 1))}
+                        disabled={rarcPage === 1}
+                      >
+                        <ChevronLeft className="h-4 w-4" />
+                      </Button>
+                      {Array.from(
+                        { length: Math.min(5, rarcsTotalPages) },
+                        (_, i) => {
+                          let pageNum;
+                          if (rarcsTotalPages <= 5) {
+                            pageNum = i + 1;
+                          } else if (rarcPage <= 3) {
+                            pageNum = i + 1;
+                          } else if (rarcPage >= rarcsTotalPages - 2) {
+                            pageNum = rarcsTotalPages - 4 + i;
+                          } else {
+                            pageNum = rarcPage - 2 + i;
+                          }
+                          return (
+                            <Button
+                              key={pageNum}
+                              variant={
+                                rarcPage === pageNum ? "default" : "outline"
+                              }
+                              size="icon"
+                              className="h-8 w-8 cursor-pointer"
+                              onClick={() => setRarcPage(pageNum)}
+                            >
+                              {pageNum}
+                            </Button>
+                          );
+                        },
+                      )}
+                      <Button
+                        variant="outline"
+                        size="icon"
+                        className="h-8 w-8 cursor-pointer"
+                        onClick={() =>
+                          setRarcPage((p) =>
+                            rarcsTotalPages === 0
+                              ? p
+                              : Math.min(rarcsTotalPages, p + 1),
+                          )
+                        }
+                        disabled={rarcPage === rarcsTotalPages || rarcsTotalPages === 0}
+                      >
+                        <ChevronRight className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  </div>
+                </>
               )}
             </CardContent>
           </Card>
@@ -660,7 +939,7 @@ export default function CarcRarcPage() {
                     <SelectItem className="cursor-pointer" value="Other">Other</SelectItem>
                   </SelectContent>
                 </Select>
-                <Select value={denialFilter} onValueChange={setDenialFilter}>
+                {/* <Select value={denialFilter} onValueChange={setDenialFilter}>
                   <SelectTrigger className="w-[150px]" data-testid="select-denial-filter" >
                     <SelectValue className="cursor-pointer" placeholder="Denial Status" />
                   </SelectTrigger>
@@ -669,8 +948,8 @@ export default function CarcRarcPage() {
                     <SelectItem className="cursor-pointer" value="denial">Denials Only</SelectItem>
                     <SelectItem className="cursor-pointer" value="non-denial">Non-Denials</SelectItem>
                   </SelectContent>
-                </Select>
-              </div>  
+                </Select> */}
+              </div>
               {linksLoading ? (
                 <div className="flex justify-center py-8">
                   <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
@@ -683,14 +962,12 @@ export default function CarcRarcPage() {
                 </div>
               ) : (
                 <div className="space-y-2">
-                  <div className="text-sm text-muted-foreground mb-2">
-                    Showing {filteredLinks.length} of {links.length} combinations
-                  </div>
-                  {filteredLinks.map((link) => {
+                  {pagedLinks.map((link) => {
                     const linkKey = `${link.carcCode}-${link.rarcCode}`;
                     const isExpanded = expandedLinks.has(linkKey);
                     const isAiLoading = aiLoadingLinks.has(linkKey);
-                    
+                    const isUpdating = updatingLinks.has(linkKey);
+
                     return (
                       <Collapsible key={linkKey} open={isExpanded} onOpenChange={() => toggleLinkExpanded(linkKey)}>
                         <div className="border rounded-lg p-3 hover:bg-muted/50 transition-colors" data-testid={`card-link-${linkKey}`}>
@@ -713,7 +990,7 @@ export default function CarcRarcPage() {
                                 <Badge variant="outline">{link.rarcCode}</Badge>
                               </div>
                               <div className="text-sm text-muted-foreground truncate flex-1">
-                                {link.carcDescription && link.rarcDescription 
+                                {link.carcDescription && link.rarcDescription
                                   ? `${link.carcDescription.slice(0, 40)}... / ${link.rarcDescription.slice(0, 40)}...`
                                   : link.carcDescription || link.rarcDescription || "No description"
                                 }
@@ -725,7 +1002,9 @@ export default function CarcRarcPage() {
                                   <Tooltip>
                                     <TooltipTrigger asChild>
                                       <div className="flex items-center gap-2">
-                                        {link.isDenial ? (
+                                        {isUpdating ? (
+                                          <Loader2 className="h-4 w-4 text-muted-foreground animate-spin" />
+                                        ) : link.isDenial ? (
                                           <AlertTriangle className="h-4 w-4 text-destructive" />
                                         ) : (
                                           <Info className="h-4 w-4 text-muted-foreground" />
@@ -733,6 +1012,7 @@ export default function CarcRarcPage() {
                                         <Switch
                                           checked={link.isDenial === true}
                                           onCheckedChange={(checked) => handleDenialToggle(link, checked)}
+                                          disabled={isUpdating}
                                           data-testid={`switch-denial-${linkKey}`}
                                         />
                                       </div>
@@ -798,11 +1078,27 @@ export default function CarcRarcPage() {
                                       <Button
                                         variant="ghost"
                                         size="sm"
-                                        className="h-6 w-6 p-0 text-destructive hover:text-destructive"
-                                        onClick={() => deleteActionMutation.mutate(action.id)}
+                                        className="h-6 w-6 p-0 text-destructive hover:text-destructive cursor-pointer"
+                                        disabled={deletingActionIds.has(action.id)}
+                                        onClick={() => {
+                                          setDeletingActionIds((prev) => new Set(prev).add(action.id));
+                                          deleteActionMutation.mutate(action.id, {
+                                            onSettled: () => {
+                                              setDeletingActionIds((prev) => {
+                                                const next = new Set(prev);
+                                                next.delete(action.id);
+                                                return next;
+                                              });
+                                            },
+                                          });
+                                        }}
                                         data-testid={`button-delete-action-${action.id}`}
                                       >
-                                        <Trash2 className="h-3 w-3" />
+                                        {deletingActionIds.has(action.id) ? (
+                                          <Loader2 className="h-3 w-3 animate-spin cursor-pointer" />
+                                        ) : (
+                                          <Trash2 className="h-3 w-3 cursor-pointer" />
+                                        )}
                                       </Button>
                                     </div>
                                   ))}
@@ -823,6 +1119,97 @@ export default function CarcRarcPage() {
                       </Collapsible>
                     );
                   })}
+
+                  <div className="flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-muted-foreground mb-2">
+                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                      <span>Show</span>
+                      <Select
+                        value={String(comboPageSize)}
+                        onValueChange={handleComboPageSizeChange}
+                      >
+                        <SelectTrigger className="w-[70px] h-8 cursor-pointer">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent className="cursor-pointer">
+                          {ITEMS_PER_PAGE_OPTIONS.map((option) => (
+                            <SelectItem
+                              className="cursor-pointer"
+                              key={option}
+                              value={String(option)}
+                            >
+                              {option}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <span>per page</span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <span>
+                        Showing{" "}
+                        {combosTotal === 0
+                          ? 0
+                          : combosStartIndex + 1}{" "}
+                        to {Math.min(combosEndIndex, combosTotal)} of{" "}
+                        {combosTotal} combinations
+                      </span>
+                      <Button
+                        variant="outline"
+                        size="icon"
+                        className="h-8 w-8 cursor-pointer"
+                        onClick={() => setComboPage((p) => Math.max(1, p - 1))}
+                        disabled={comboPage === 1}
+                      >
+                        <ChevronLeft className="h-4 w-4" />
+                      </Button>
+                      {Array.from(
+                        { length: Math.min(5, combosTotalPages) },
+                        (_, i) => {
+                          let pageNum;
+                          if (combosTotalPages <= 5) {
+                            pageNum = i + 1;
+                          } else if (comboPage <= 3) {
+                            pageNum = i + 1;
+                          } else if (comboPage >= combosTotalPages - 2) {
+                            pageNum = combosTotalPages - 4 + i;
+                          } else {
+                            pageNum = comboPage - 2 + i;
+                          }
+                          return (
+                            <Button
+                              key={pageNum}
+                              variant={
+                                comboPage === pageNum ? "default" : "outline"
+                              }
+                              size="icon"
+                              className="h-8 w-8 cursor-pointer"
+                              onClick={() => setComboPage(pageNum)}
+                            >
+                              {pageNum}
+                            </Button>
+                          );
+                        },
+                      )}
+                      <Button
+                        variant="outline"
+                        size="icon"
+                        className="h-8 w-8 cursor-pointer"
+                        onClick={() =>
+                          setComboPage((p) =>
+                            combosTotalPages === 0
+                              ? p
+                              : Math.min(combosTotalPages, p + 1),
+                          )
+                        }
+                        disabled={
+                          comboPage === combosTotalPages ||
+                          combosTotalPages === 0
+                        }
+                      >
+                        <ChevronRight className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  </div>
                 </div>
               )}
             </CardContent>
@@ -881,8 +1268,20 @@ export default function CarcRarcPage() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setCarcDialogOpen(false)} className="cursor-pointer">Cancel</Button>
-            <Button onClick={handleCarcSubmit} data-testid="button-save-carc" className="cursor-pointer">
-              {editingCarc ? "Update" : "Create"}
+            <Button
+              onClick={handleCarcSubmit}
+              data-testid="button-save-carc"
+              className="cursor-pointer"
+              disabled={createCarcMutation.isPending || updateCarcMutation.isPending}
+            >
+              {createCarcMutation.isPending || updateCarcMutation.isPending ? (
+                <>
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                  {editingCarc ? "Updating..." : "Creating..."}
+                </>
+              ) : (
+                editingCarc ? "Update" : "Create"
+              )}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -939,8 +1338,20 @@ export default function CarcRarcPage() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setRarcDialogOpen(false)} className="cursor-pointer">Cancel</Button>
-            <Button onClick={handleRarcSubmit} data-testid="button-save-rarc" className="cursor-pointer">
-              {editingRarc ? "Update" : "Create"}
+            <Button
+              onClick={handleRarcSubmit}
+              data-testid="button-save-rarc"
+              className="cursor-pointer"
+              disabled={createRarcMutation.isPending || updateRarcMutation.isPending}
+            >
+              {createRarcMutation.isPending || updateRarcMutation.isPending ? (
+                <>
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                  {editingRarc ? "Updating..." : "Creating..."}
+                </>
+              ) : (
+                editingRarc ? "Update" : "Create"
+              )}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -997,7 +1408,7 @@ export default function CarcRarcPage() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setActionDialogOpen(false)} className="cursor-pointer">Cancel</Button>
-            <Button 
+            <Button
               onClick={() => {
                 if (selectedCarcRarc) {
                   createActionMutation.mutate({
@@ -1010,8 +1421,16 @@ export default function CarcRarcPage() {
               }}
               data-testid="button-save-action"
               className="cursor-pointer"
+              disabled={createActionMutation.isPending}
             >
-              Create Action
+              {createActionMutation.isPending ? (
+                <>
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                  Creating...
+                </>
+              ) : (
+                "Create Action"
+              )}
             </Button>
           </DialogFooter>
         </DialogContent>

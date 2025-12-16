@@ -148,7 +148,7 @@ export function log(message: string, source = "express") {
     hour12: true,
   });
 
-  console.log(`${formattedTime} [${source}] ${message}`);
+  // console.log(`${formattedTime} [${source}] ${message}`);
 }
 
 // Basic request logging for API routes
@@ -1042,6 +1042,36 @@ const chargesListSelect = {
   CreatedDate: true,
 };
 
+// Normalize user-entered CARC codes (e.g. "co-40", "CO40", "CO 40")
+// into the GroupCode + Code + ReasonCode format used in the DB.
+function normalizeCarcCode(rawCode: string) {
+  const upper = (rawCode ?? "").trim().toUpperCase();
+  if (!upper) {
+    throw new Error("carcCode is required");
+  }
+
+  // Helper to safely truncate strings to column sizes
+  const truncate = (value: string, max: number) =>
+    value.length > max ? value.slice(0, max) : value;
+
+  // Match patterns like "CO40", "CO-40", "CO 40"
+  const match = upper.match(/^([A-Z]{2})\s*[-]?\s*(.+)$/);
+  if (match) {
+    const groupCodeRaw = match[1];
+    const codeRaw = match[2].replace(/\s+/g, "");
+    const groupCode = truncate(groupCodeRaw, 2);
+    const codePart = truncate(codeRaw, 5); // Code is VarChar(5)
+    const reasonCode = truncate(`${groupCode}${codePart}`, 8); // ReasonCode VarChar(8)
+    return { groupCode, codePart, reasonCode };
+  }
+
+  // Fallback: first 2 chars as group, rest as code
+  const groupCode = truncate(upper.slice(0, 2), 2);
+  const codePart = truncate(upper.slice(2) || upper, 5);
+  const reasonCode = truncate(`${groupCode}${codePart}`, 8);
+  return { groupCode, codePart, reasonCode };
+}
+
 // Shared helper for Denials filters (used by /api/denials/search and /api/denials/summary)
 function buildDenialsBaseWhere(query: any) {
   const {
@@ -1141,6 +1171,22 @@ let rarcCache:
       expiresAt: number;
     }
   | null = null;
+
+// In-memory overrides for CARC+RARC combinations (e.g., manual isDenial toggles)
+// Key format: `${carcCode}|${rarcCode}` (uppercased, with rarcCode "NONE" when empty)
+type CarcRarcOverride = {
+  isDenial?: boolean;
+  category?: string | null;
+  notes?: string | null;
+};
+
+const carcRarcOverrides = new Map<string, CarcRarcOverride>();
+
+function makeCarcRarcKey(carcCode: string, rarcCode: string | null | undefined) {
+  const carc = (carcCode ?? "").trim().toUpperCase();
+  const rarc = (rarcCode ?? "NONE").trim().toUpperCase() || "NONE";
+  return `${carc}|${rarc}`;
+}
 
 // List charges (used by Dashboard, Charges list, etc.)
 app.get("/api/charges", async (req, res) => {
@@ -1412,6 +1458,68 @@ app.get("/api/carc", async (req, res) => {
   const user = await requireAuth(req, res);
   if (!user) return;
 
+  const { page, pageSize, search } = req.query;
+
+  // When pagination or search is requested, return a paginated response
+  if (page || pageSize || search) {
+    const pageNum = Number(page) > 0 ? Number(page) : 1;
+    const limit = Number(pageSize) > 0 ? Number(pageSize) : 50;
+    const skip = (pageNum - 1) * limit;
+
+    const where: any = {};
+
+    if (typeof search === "string" && search.trim() !== "") {
+      const q = search.trim();
+      where.OR = [
+        { ReasonCode: { contains: q } },
+        { Code: { contains: q } },
+        { GroupCode: { contains: q } },
+        { Description: { contains: q } },
+        { CodeDescription: { contains: q } },
+        { CategoryDescription: { contains: q } },
+      ];
+    }
+
+    try {
+      const [rows, total] = await prisma.$transaction([
+        prisma.configAdjustmentReasonCode.findMany({
+          where,
+          orderBy: { ReasonCode: "asc" },
+          skip,
+          take: limit,
+        }),
+        prisma.configAdjustmentReasonCode.count({ where }),
+      ]);
+
+      const data = rows.map((r) => {
+        const carcCode = (r.ReasonCode || `${r.GroupCode}${r.Code}`).trim();
+        const description =
+          r.Description || r.CodeDescription || r.CategoryDescription || "";
+        const isActive = (r.ActiveFlag ?? 1) !== 0;
+        return {
+          carcCode,
+          description,
+          isActive,
+          sourceVersion: r.CodeType || "",
+        };
+      });
+
+      const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
+
+      return res.json({
+        data,
+        total,
+        page: pageNum,
+        pageSize: limit,
+        totalPages,
+      });
+    } catch (err) {
+      console.error("Error in paginated /api/carc:", err);
+      return res.status(500).json({ message: "Failed to load CARC codes" });
+    }
+  }
+
+  // Legacy simple list with in-memory cache (used when no pagination/search)
   try {
     const now = Date.now();
     if (carcCache && carcCache.expiresAt > now) {
@@ -1459,49 +1567,86 @@ app.post("/api/carc", async (req, res) => {
   }
 
   try {
-    const trimmed = carcCode.trim().toUpperCase();
-    const groupCode = trimmed.slice(0, 2);
-    const codePart = trimmed.slice(2) || trimmed;
-    const desc = (description ?? "").trim();
+    const { groupCode, codePart, reasonCode } = normalizeCarcCode(carcCode);
+    const rawDesc = (description ?? "").trim();
+    // CodeDescription is VarChar(2000); enforce that limit defensively
+    const desc = rawDesc.length > 2000 ? rawDesc.slice(0, 2000) : rawDesc;
     const activeFlag = isActive === false ? 0 : 1;
 
-    await prisma.configAdjustmentReasonCode.upsert({
+    // First, try updating an existing row without touching computed columns.
+    // Use GroupCode + Code to match, since ReasonCode formatting may differ (e.g. "CO-40" vs "CO40").
+    const updated = await prisma.configAdjustmentReasonCode.updateMany({
       where: {
-        Code_ReasonCode: {
-          Code: codePart,
-          ReasonCode: trimmed,
-        },
-      },
-      create: {
         GroupCode: groupCode,
         Code: codePart,
-        ReasonCode: trimmed,
-        CodeType: sourceVersion || "CUSTOM",
-        Category: "",
-        CategoryDescription: "",
-        CodeDescription: desc,
-        Description: desc,
-        ActiveFlag: activeFlag,
-      } as any,
-      update: {
-        CodeDescription: desc,
-        Description: desc,
-        CodeType: sourceVersion || "CUSTOM",
+      },
+      data: {
+        // Many columns on this view are computed; only update safe, non-computed fields.
+        CodeType:
+          typeof sourceVersion === "string" && sourceVersion.trim() !== ""
+            ? sourceVersion.trim().slice(0, 12) // CodeType VarChar(12)
+            : "CUSTOM",
         ActiveFlag: activeFlag,
       },
     });
+
+    // If no row was updated, insert a new one using raw SQL.
+    // We still avoid touching computed columns like ReasonCode, but we must
+    // provide non-null values for required base-table columns such as Category.
+    if (updated.count === 0) {
+      await prisma.$executeRaw`
+        INSERT INTO [ConfigAdjustmentReasonCode] (
+          [GroupCode],
+          [Code],
+          [CodeType],
+          [Category],
+          [CategoryDescription],
+          [CodeDescription],
+          [ActiveFlag]
+        )
+        VALUES (
+          ${groupCode},
+          ${codePart},
+          ${
+            typeof sourceVersion === "string" && sourceVersion.trim() !== ""
+              ? sourceVersion.trim().slice(0, 12)
+              : "CUSTOM"
+          },
+          ${""},
+          ${""},
+          ${desc},
+          ${activeFlag}
+        )
+      `;
+    }
 
     carcCache = null; // bust cache
 
     return res.status(201).json({
-      carcCode: trimmed,
+      carcCode: reasonCode,
       description: desc,
       isActive: activeFlag !== 0,
       sourceVersion: sourceVersion || "CUSTOM",
     });
-  } catch (err) {
+  } catch (err: any) {
     console.error("Error in POST /api/carc:", err);
-    return res.status(500).json({ message: "Failed to save CARC code" });
+
+    // Handle duplicate key (CARC already exists) with a clear, user-friendly error
+    const isPrismaKnown = err?.code === "P2010" || err?.code === "P2002";
+    const sqlCode: string | undefined = err?.meta?.code;
+    if (isPrismaKnown && sqlCode === "2627") {
+      // 2627 = SQL Server unique key violation
+      return res.status(409).json({
+        message: "A CARC code with this code already exists. Please use a different CARC code.",
+        code: "CARC_ALREADY_EXISTS",
+      });
+    }
+
+    const message =
+      err instanceof Error && err.message
+        ? `Failed to save CARC code: ${err.message}`
+        : "Failed to save CARC code due to an unexpected error.";
+    return res.status(500).json({ message });
   }
 });
 
@@ -1517,15 +1662,17 @@ app.patch("/api/carc/:code", async (req, res) => {
   }
 
   try {
-    const trimmed = codeParam.trim().toUpperCase();
+    const { groupCode, codePart, reasonCode } = normalizeCarcCode(codeParam);
     const desc = (description ?? "").trim();
     const activeFlag = isActive === false ? 0 : 1;
 
     await prisma.configAdjustmentReasonCode.updateMany({
-      where: { ReasonCode: trimmed },
+      where: {
+        GroupCode: groupCode,
+        Code: codePart,
+      },
       data: {
-        CodeDescription: desc,
-        Description: desc,
+        // Only update non-computed metadata fields
         CodeType: sourceVersion || undefined,
         ActiveFlag: activeFlag,
       },
@@ -1534,7 +1681,7 @@ app.patch("/api/carc/:code", async (req, res) => {
     carcCache = null;
 
     return res.json({
-      carcCode: trimmed,
+      carcCode: reasonCode,
       description: desc,
       isActive: activeFlag !== 0,
       sourceVersion: sourceVersion || "",
@@ -1555,9 +1702,12 @@ app.delete("/api/carc/:code", async (req, res) => {
   }
 
   try {
-    const trimmed = codeParam.trim().toUpperCase();
+    const { groupCode, codePart } = normalizeCarcCode(codeParam);
     await prisma.configAdjustmentReasonCode.deleteMany({
-      where: { ReasonCode: trimmed },
+      where: {
+        GroupCode: groupCode,
+        Code: codePart,
+      },
     });
     carcCache = null;
     return res.status(204).end();
@@ -1572,6 +1722,58 @@ app.get("/api/rarc", async (req, res) => {
   const user = await requireAuth(req, res);
   if (!user) return;
 
+  const { page, pageSize, search } = req.query;
+
+  // When pagination or search is requested, return a paginated response
+  if (page || pageSize || search) {
+    const pageNum = Number(page) > 0 ? Number(page) : 1;
+    const limit = Number(pageSize) > 0 ? Number(pageSize) : 50;
+    const skip = (pageNum - 1) * limit;
+
+    const where: any = {};
+
+    if (typeof search === "string" && search.trim() !== "") {
+      const q = search.trim();
+      where.OR = [
+        { RemarkCode: { contains: q } },
+        { RemarkMessage: { contains: q } },
+      ];
+    }
+
+    try {
+      const [rows, total] = await prisma.$transaction([
+        prisma.configERARemarkCodes.findMany({
+          where,
+          orderBy: [{ RemarkQualifier: "asc" }, { RemarkCode: "asc" }],
+          skip,
+          take: limit,
+        }),
+        prisma.configERARemarkCodes.count({ where }),
+      ]);
+
+      const data = rows.map((r) => ({
+        rarcCode: (r.RemarkCode ?? "").trim(),
+        description: r.RemarkMessage ?? "",
+        isActive: r.IsActive ?? true,
+        sourceVersion: "",
+      }));
+
+      const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
+
+      return res.json({
+        data,
+        total,
+        page: pageNum,
+        pageSize: limit,
+        totalPages,
+      });
+    } catch (err) {
+      console.error("Error in paginated /api/rarc:", err);
+      return res.status(500).json({ message: "Failed to load RARC codes" });
+    }
+  }
+
+  // Legacy simple list with in-memory cache (used when no pagination/search)
   try {
     const now = Date.now();
     if (rarcCache && rarcCache.expiresAt > now) {
@@ -1699,6 +1901,34 @@ app.patch("/api/rarc/:code", async (req, res) => {
   }
 });
 
+app.delete("/api/rarc/:code", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const codeParam = req.params.code;
+  if (!codeParam) {
+    return res.status(400).json({ message: "rarc code is required" });
+  }
+
+  try {
+    const code = codeParam.trim().toUpperCase();
+
+    await prisma.configERARemarkCodes.deleteMany({
+      where: {
+        RemarkQualifier: "",
+        RemarkCode: code,
+      },
+    });
+
+    rarcCache = null;
+
+    return res.status(204).end();
+  } catch (err) {
+    console.error("Error in DELETE /api/rarc/:code:", err);
+    return res.status(500).json({ message: "Failed to delete RARC code" });
+  }
+});
+
 // CARC + RARC combinations with associated actions and descriptions
 app.get("/api/carc-rarc-links/with-actions", async (req, res) => {
   const user = await requireAuth(req, res);
@@ -1743,7 +1973,7 @@ app.get("/api/carc-rarc-links/with-actions", async (req, res) => {
       });
     }
 
-    // 3) Build link objects expected by the frontend
+    // 3) Build link objects expected by the frontend, applying any in-memory overrides
     const links = pairs.map((p) => {
       const carcCode = (p.ReasonCode1 ?? "").trim();
       const rarcCode = (p.RemarkCode1 ?? "").trim() || "NONE";
@@ -1758,28 +1988,132 @@ app.get("/api/carc-rarc-links/with-actions", async (req, res) => {
         ? "PI"
         : "Other";
 
-      const isDenial = groupCode !== "PR";
+      let isDenial = groupCode !== "PR";
+
+      const key = makeCarcRarcKey(carcCode, rarcCode);
+      const override = carcRarcOverrides.get(key);
+      if (override && typeof override.isDenial === "boolean") {
+        isDenial = override.isDenial;
+      }
 
       return {
         carcCode,
         rarcCode,
         isDenial,
-        category: null,
+        category: override?.category ?? null,
         carcDescription: p.ReasonCodeDescription ?? "",
         rarcDescription: p.Remark1Desc ?? "",
+        notes: override?.notes ?? null,
         actions: actionsByRarc.get(rarcCode) ?? [],
       };
     });
 
-    const duration = Date.now() - tStart;
-    log(`GET /api/carc-rarc-links/with-actions returned ${links.length} in ${duration}ms`, "carc-rarc");
+    // 4) Optional search and filter parameters (used by CARC/RARC Master page)
+    const { search, group, denial } = req.query;
 
-    return res.json(links);
+    let filtered = links;
+
+    if (typeof search === "string" && search.trim() !== "") {
+      const q = search.trim().toLowerCase();
+      filtered = filtered.filter((link) => {
+        return (
+          link.carcCode.toLowerCase().includes(q) ||
+          link.rarcCode.toLowerCase().includes(q) ||
+          (link.carcDescription ?? "").toLowerCase().includes(q) ||
+          (link.rarcDescription ?? "").toLowerCase().includes(q)
+        );
+      });
+    }
+
+    if (typeof group === "string" && group !== "" && group !== "all") {
+      filtered = filtered.filter((link) => {
+        const code = link.carcCode || "";
+        const gc = code.startsWith("CO")
+          ? "CO"
+          : code.startsWith("PR")
+          ? "PR"
+          : code.startsWith("OA")
+          ? "OA"
+          : code.startsWith("PI")
+          ? "PI"
+          : "Other";
+        return gc === group;
+      });
+    }
+
+    if (typeof denial === "string" && denial !== "" && denial !== "all") {
+      if (denial === "denial") {
+        filtered = filtered.filter((link) => link.isDenial === true);
+      } else if (denial === "non-denial") {
+        filtered = filtered.filter((link) => link.isDenial !== true);
+      }
+    }
+
+    const duration = Date.now() - tStart;
+    log(
+      `GET /api/carc-rarc-links/with-actions returned ${filtered.length} (from ${links.length}) in ${duration}ms`,
+      "carc-rarc",
+    );
+
+    return res.json(filtered);
   } catch (err) {
     console.error("Error in /api/carc-rarc-links/with-actions:", err);
     return res
       .status(500)
       .json({ message: "Failed to load CARC/RARC combinations with actions" });
+  }
+});
+
+// Lightweight config endpoint to update CARC+RARC link metadata (e.g., isDenial flag)
+// This currently stores overrides in memory for the lifetime of the server process.
+app.patch("/api/carc-rarc-links/:carcCode/:rarcCode", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const carcCodeParam = req.params.carcCode;
+  const rarcCodeParam = req.params.rarcCode;
+
+  if (!carcCodeParam) {
+    return res.status(400).json({ message: "carcCode is required" });
+  }
+
+  const { isDenial, category, notes } = req.body ?? {};
+
+  // Validate payload (for now we only support isDenial/category/notes)
+  if (
+    typeof isDenial !== "boolean" &&
+    typeof category !== "string" &&
+    typeof notes !== "string" &&
+    (category !== null && notes !== null)
+  ) {
+    return res.status(400).json({
+      message: "At least one of isDenial, category, or notes must be provided.",
+    });
+  }
+
+  try {
+    const carcCode = carcCodeParam.trim().toUpperCase();
+    const rarcCode = (rarcCodeParam ?? "NONE").trim().toUpperCase() || "NONE";
+    const key = makeCarcRarcKey(carcCode, rarcCode);
+
+    const existing = carcRarcOverrides.get(key) ?? {};
+    const updated: CarcRarcOverride = {
+      ...existing,
+      ...(typeof isDenial === "boolean" ? { isDenial } : {}),
+      ...(typeof category === "string" || category === null ? { category } : {}),
+      ...(typeof notes === "string" || notes === null ? { notes } : {}),
+    };
+
+    carcRarcOverrides.set(key, updated);
+
+    return res.json({
+      carcCode,
+      rarcCode,
+      ...updated,
+    });
+  } catch (err) {
+    console.error("Error in PATCH /api/carc-rarc-links/:carcCode/:rarcCode:", err);
+    return res.status(500).json({ message: "Failed to update CARC/RARC link" });
   }
 });
 
