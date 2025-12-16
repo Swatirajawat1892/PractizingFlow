@@ -1238,6 +1238,58 @@ app.get("/api/charges", async (req, res) => {
   }
 });
 
+// Export all charges matching current filters (no pagination) for CSV export
+app.get("/api/charges/export", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const { search, status } = req.query;
+
+  const where: any = {};
+
+  // Status filter (denied vs paid)
+  if (status === "denied") {
+    where.Denial = "Yes";
+  } else if (status === "paid") {
+    where.Denial = "No";
+  }
+
+  // Search filter on a few key columns
+  if (typeof search === "string" && search.trim() !== "") {
+    const q = search.trim();
+    where.OR = [
+      { PatientName: { contains: q } },
+      { InsuranceCompanyName: { contains: q } },
+      { CptCode: { contains: q } },
+      { ReasonCode1: { contains: q } },
+    ];
+  }
+
+  try {
+    const tStart = Date.now();
+
+    // For export, return all columns from ChargesReportData (no select)
+    const records = await prisma.chargesReportData.findMany({
+      where,
+      orderBy: { Id: "desc" },
+    });
+
+    const totalDuration = Date.now() - tStart;
+    log(
+      `GET /api/charges/export returned ${records.length} records in ${totalDuration}ms`,
+      "charges",
+    );
+
+    return res.json({
+      data: records,
+      total: records.length,
+    });
+  } catch (err) {
+    console.error("Error in /api/charges/export:", err);
+    return res.status(500).json({ message: "Failed to export charges" });
+  }
+});
+
 // Get a single charge by Id
 app.get("/api/charges/:id", async (req, res) => {
   const user = await requireAuth(req, res);

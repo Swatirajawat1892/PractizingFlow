@@ -60,6 +60,7 @@ export default function ChargesPage() {
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(10);
   const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [isExporting, setIsExporting] = useState(false);
 
   const [selectedCharge, setSelectedCharge] = useState<ChargeReportData | null>(null);
   const [isEditOpen, setIsEditOpen] = useState(false);
@@ -158,71 +159,88 @@ export default function ChargesPage() {
     });
   };
 
-  const handleExport = () => {
-    const filteredData: ChargeReportData[] = paginatedData;
-    // Export all filtered rows (not just current page)
-    if (filteredData.length === 0) {
-      toast({
-        title: "No data to export",
-        description: "There are no records matching the current filters.",
-      });
-      return;
-    }
+  const handleExport = async () => {
+    try {
+      setIsExporting(true);
 
-    const headers = [
-      "ID",
-      "Patient Name",
-      "DOS Date",
-      "Payer",
-      "CPT Code",
-      "Charge Amount",
-      "Denial",
-      "Reason Code",
-      "Reason Description",
-    ];
-
-    const escapeCsv = (value: unknown) => {
-      if (value === null || value === undefined) return "";
-      const str = String(value);
-      if (/[",\n]/.test(str)) {
-        return `"${str.replace(/"/g, '""')}"`;
+      const searchParams = new URLSearchParams();
+      if (searchTerm.trim()) {
+        searchParams.set("search", searchTerm.trim());
       }
-      return str;
-    };
+      if (statusFilter !== "all") {
+        searchParams.set("status", statusFilter);
+      }
 
-    const rows = filteredData.map((row: ChargeReportData) => {
-      const r = row as any;
-      return [
-        r.Id,
-        r.PatientName,
-        r.DosDate,
-        r.InsuranceCompanyName,
-        r.CptCode,
-        r.ChargeAmount,
-        r.Denial,
-        r.ReasonCode1,
-        r.ReasonCodeDescription,
-      ];
-    });
+      const res = await fetch(`/api/charges/export?${searchParams.toString()}`, {
+        credentials: "include",
+      });
 
-    const csvContent =
-      [headers.map(escapeCsv).join(","), ...rows.map((r) => r.map(escapeCsv).join(","))].join("\n");
+      if (!res.ok) {
+        const text = (await res.text()) || res.statusText;
+        throw new Error(text);
+      }
 
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    const date = new Date().toISOString().slice(0, 10);
-    link.href = url;
-    link.setAttribute("download", `charges-${date}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+      const exportResponse = (await res.json()) as { data: ChargeReportData[]; total: number };
+      const filteredData: ChargeReportData[] = exportResponse?.data ?? [];
 
-    toast({
-      title: "Export complete",
-      description: `Exported ${filteredData.length} record(s) to CSV.`,
-    });
+      // Export all filtered rows (not just current page)
+      if (filteredData.length === 0) {
+        toast({
+          title: "No data to export",
+          description: "There are no records matching the current filters.",
+        });
+        return;
+      }
+
+      // Build headers dynamically from all keys so we export every field
+      const allKeys = new Set<string>();
+      for (const row of filteredData as any[]) {
+        Object.keys(row ?? {}).forEach((key) => allKeys.add(key));
+      }
+
+      const headers = Array.from(allKeys);
+
+      const escapeCsv = (value: unknown) => {
+        if (value === null || value === undefined) return "";
+        const str = String(value);
+        if (/[",\n]/.test(str)) {
+          return `"${str.replace(/"/g, '""')}"`;
+        }
+        return str;
+      };
+
+      const rows = (filteredData as any[]).map((row) =>
+        headers.map((key) => escapeCsv(row?.[key])),
+      );
+
+      const csvContent =
+        [headers.map(escapeCsv).join(","), ...rows.map((r) => r.join(","))].join("\n");
+
+      const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      const date = new Date().toISOString().slice(0, 10);
+      link.href = url;
+      link.setAttribute("download", `charges-${date}.csv`);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+
+      toast({
+        title: "Export complete",
+        description: `Exported ${filteredData.length} record(s) to CSV.`,
+      });
+    } catch (error) {
+      console.error(error);
+      toast({
+        title: "Export failed",
+        description: "There was a problem exporting charges. Please try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   if (isLoading) {
@@ -250,9 +268,19 @@ export default function ChargesPage() {
             <RefreshCw className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`} />
             Refresh
           </Button>
-          <Button variant="outline" size="sm" onClick={handleExport} className="gap-2 cursor-pointer">
-            <Download className="h-4 w-4" />
-            Export
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleExport}
+            className="gap-2 cursor-pointer"
+            disabled={isExporting}
+          >
+            {isExporting ? (
+              <RefreshCw className="h-4 w-4 animate-spin" />
+            ) : (
+              <Download className="h-4 w-4" />
+            )}
+            {isExporting ? "Exporting..." : "Export"}
           </Button>
         </div>
       </div>
