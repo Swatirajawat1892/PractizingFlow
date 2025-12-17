@@ -907,7 +907,7 @@ export default function ChargeDetailsPage() {
                 <DetailRow label="Adjustment" value={<MoneyValue amount={charge.Adjustment} />} />
                 <DetailRow label="Adjustment Code" value={charge.AdjustmentCode} />
                 <DetailRow label="Due Amount" value={<span className="text-orange-600 font-medium"><MoneyValue amount={charge.DueAmount} /></span>} />
-                <DetailRow label="Due By" value={charge.DueByDate} />
+                <DetailRow label="Due By" value={charge.DueBy} />
                 <DetailRow label="Denial Amount" value={<span className="text-red-600 font-medium"><MoneyValue amount={charge.DenialAmount} /></span>} />
                 <DetailRow label="COGS" value={<MoneyValue amount={charge.COGs} />} />
                 <DetailRow label="Payment Received" value={charge.PaymentReceived} />
@@ -1268,7 +1268,7 @@ export default function ChargeDetailsPage() {
                         id="chargeNote"
                         placeholder="Enter your note here..."
                         rows={4}
-                        value={noteFormData.chargeNote || ""}
+                        value={noteFormData.chargeNote || charge.ChargeNote || ""}
                         onChange={(e) =>
                           setNoteFormData({ ...noteFormData, chargeNote: e.target.value })
                         }

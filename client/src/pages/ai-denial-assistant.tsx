@@ -172,13 +172,13 @@ export default function AIDenialAssistant() {
 
   return (
     <div className="min-h-screen bg-background">
-      <div className="container mx-auto p-4">
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div className="container mx-auto p-4 lg:p-6">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 lg:gap-6">
           {/* Main Chat Area */}
-          <div className="lg:col-span-2">
-            <Card className="h-[calc(100vh-8rem)]">
-              <CardHeader className="border-b">
-                <div className="flex items-center justify-between">
+          <div className="lg:col-span-2 h-full">
+            <Card className="flex flex-col h-full sm:h-[75vh] lg:h-[100%]">
+              <CardHeader className="border-b px-4 py-3 sm:px-6 sm:py-4">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex items-center gap-3">
                     <div className="bg-primary/10 p-2 rounded-lg">
                       <Bot className="h-6 w-6 text-primary" />
@@ -188,7 +188,7 @@ export default function AIDenialAssistant() {
                       <CardDescription>Intelligent analysis and recommendations</CardDescription>
                     </div>
                   </div>
-                  <div className="flex items-center gap-4 text-sm text-muted-foreground">
+                  <div className="flex flex-wrap items-center gap-3 sm:gap-4 text-xs sm:text-sm text-muted-foreground mt-2 sm:mt-0">
                     <div className="flex items-center gap-2">
                       <AlertCircle className="h-4 w-4" />
                       <span>Active Denials</span>
@@ -207,9 +207,9 @@ export default function AIDenialAssistant() {
                 </div>
               </CardHeader>
 
-              <CardContent className="p-0 flex flex-col h-[calc(100%-5rem)]">
+              <CardContent className="p-0 flex flex-col flex-1">
                 {/* Messages Area */}
-                <ScrollArea className="flex-1 p-4">
+                <ScrollArea className="flex-1 px-3 py-3 sm:px-4 sm:py-4">
                   <div className="space-y-4">
                     {messages.map((message, index) => (
                       <div
@@ -231,7 +231,7 @@ export default function AIDenialAssistant() {
                               : "bg-muted"
                           }`}
                         >
-                          <div className="text-xs text-muted-foreground mb-1 flex items-center gap-2">
+                          <div className="text-[10px] sm:text-xs text-muted-foreground mb-1 flex items-center gap-2">
                             {message.role === "assistant" ? (
                               <span>AI</span>
                             ) : (
@@ -239,7 +239,9 @@ export default function AIDenialAssistant() {
                             )}
                             <span>{formatTime(message.timestamp)}</span>
                           </div>
-                          <div className="whitespace-pre-wrap">{message.content}</div>
+                          <div className="whitespace-pre-wrap text-xs sm:text-sm leading-relaxed">
+                            {message.content}
+                          </div>
                         </div>
                         {message.role === "user" && (
                           <div className="flex-shrink-0">
@@ -270,16 +272,16 @@ export default function AIDenialAssistant() {
                 </ScrollArea>
 
                 {/* Suggested Prompts */}
-                <div className="p-4 border-t">
-                  <div className="mb-2 text-sm text-muted-foreground">Try asking:</div>
-                  <div className="flex flex-wrap gap-2 mb-4">
+                <div className="p-3 sm:p-4 border-t space-y-3 sm:space-y-4">
+                  <div className="text-xs sm:text-sm text-muted-foreground">Try asking:</div>
+                  <div className="flex flex-wrap gap-2 sm:gap-3">
                     {suggestedPrompts.map((prompt, index) => (
                       <Button
                         key={index}
                         variant="outline"
                         size="sm"
                         onClick={() => handlePromptClick(prompt)}
-                        className="text-xs"
+                        className="text-[11px] sm:text-xs px-2 py-1 sm:px-3 sm:py-1.5"
                         data-testid={`suggested-prompt-${index}`}
                       >
                         {prompt}
@@ -288,20 +290,21 @@ export default function AIDenialAssistant() {
                   </div>
 
                   {/* Input Area */}
-                  <div className="flex gap-2">
+                  <div className="flex flex-col sm:flex-row gap-2 sm:gap-3">
                     <Input
                       value={inputValue}
                       onChange={(e) => setInputValue(e.target.value)}
                       onKeyDown={handleKeyDown}
                       placeholder="Ask about denials, CARC/RARC codes, or analysis..."
                       disabled={chatMutation.isPending}
-                      className="flex-1"
+                      className="flex-1 text-sm"
                       data-testid="chat-input"
                     />
                     <Button
                       onClick={handleSendMessage}
                       disabled={!inputValue.trim() || chatMutation.isPending}
                       data-testid="send-button"
+                      className="w-full sm:w-auto"
                     >
                       {chatMutation.isPending ? (
                         <Loader2 className="h-4 w-4 animate-spin" />
@@ -310,13 +313,14 @@ export default function AIDenialAssistant() {
                       )}
                     </Button>
                   </div>
+
                 </div>
               </CardContent>
             </Card>
           </div>
 
           {/* Right Sidebar - Insights & Quick Actions */}
-          <div className="space-y-6">
+          <div className="space-y-6 h-full">
             {/* Quick Insights */}
             <Card>
               <CardHeader>

@@ -498,7 +498,7 @@ export default function DenialsPage() {
                       </TableCell>
                       <TableCell>
                         <Badge variant={d.ClaimStatus === "Denied" ? "destructive" : "secondary"}>
-                          {d.ClaimStatus || "Unknown"}
+                          {d.ClaimStatus || "-"}
                         </Badge>
                       </TableCell>
                       <TableCell>

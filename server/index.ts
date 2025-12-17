@@ -1188,6 +1188,148 @@ function makeCarcRarcKey(carcCode: string, rarcCode: string | null | undefined) 
   return `${carc}|${rarc}`;
 }
 
+// Helper to load CARC + RARC combinations with actions and descriptions.
+// This mirrors the intent of the previous getCarcRarcLinksWithActions()
+// helper from the Postgres/Drizzle implementation, but uses the current
+// SQL Server / Prisma schema (ChargesReportData + RemarkCodeSolution +
+// CARC/RARC master tables) under the hood.
+async function getCarcRarcLinksWithActions(): Promise<
+  Array<{
+    carcCode: string;
+    rarcCode: string;
+    isDenial: boolean;
+    category: string | null;
+    notes: string | null;
+    carcDescription?: string;
+    rarcDescription?: string;
+    actions: {
+      id: number;
+      carcCode: string | null;
+      rarcCode: string;
+      actionOrder: number;
+      actionText: string;
+      isActive: boolean;
+    }[];
+  }>
+> {
+  // 1) Distinct CARC + RARC pairs seen in denied charges
+  // 2) All step-by-step actions keyed by RARC
+  // 3) CARC + RARC master tables for canonical descriptions
+  const [pairs, remarkSolutions, carcRows, rarcRows] = await prisma.$transaction([
+    prisma.chargesReportData.groupBy({
+      by: ["ReasonCode1", "RemarkCode1", "ReasonCodeDescription", "Remark1Desc"],
+      where: {
+        Denial: "Yes",
+        ReasonCode1: { not: null },
+      },
+      orderBy: {
+        ReasonCode1: "asc",
+      },
+    }),
+    prisma.remarkCodeSolution.findMany({
+      where: {
+        RemarkCode: { not: null },
+        Solution: { not: null },
+      },
+      orderBy: [{ RemarkCode: "asc" }, { StepNumber: "asc" }],
+    }),
+    prisma.configAdjustmentReasonCode.findMany({
+      orderBy: { ReasonCode: "asc" },
+      take: 2000,
+    }),
+    prisma.configERARemarkCodes.findMany({
+      orderBy: [{ RemarkQualifier: "asc" }, { RemarkCode: "asc" }],
+      take: 2000,
+    }),
+  ]);
+
+  // Build CARC + RARC description lookup maps (similar to previous code logic)
+  const carcMap = new Map<string, string>();
+  for (const r of carcRows) {
+    const carcCode = (r.ReasonCode || `${r.GroupCode ?? ""}${r.Code ?? ""}`).trim();
+    if (!carcCode) continue;
+    const description =
+      r.Description || r.CodeDescription || r.CategoryDescription || "";
+    carcMap.set(carcCode, description);
+  }
+
+  const rarcMap = new Map<string, string>();
+  for (const r of rarcRows) {
+    const code = (r.RemarkCode ?? "").trim();
+    if (!code) continue;
+    const description = r.RemarkMessage ?? "";
+    rarcMap.set(code, description);
+  }
+
+  // Build actions lookup by RARC code from RemarkCodeSolution
+  const actionsByRarc = new Map<
+    string,
+    {
+      id: number;
+      carcCode: string | null;
+      rarcCode: string;
+      actionOrder: number;
+      actionText: string;
+      isActive: boolean;
+    }[]
+  >();
+
+  for (const s of remarkSolutions) {
+    const code = (s.RemarkCode ?? "").trim();
+    if (!code) continue;
+    if (!actionsByRarc.has(code)) {
+      actionsByRarc.set(code, []);
+    }
+    actionsByRarc.get(code)!.push({
+      id: s.Id,
+      carcCode: null,
+      rarcCode: code,
+      actionOrder: s.StepNumber ?? 0,
+      actionText: s.Solution ?? "",
+      isActive: true,
+    });
+  }
+
+  // Build link objects expected by the frontend, applying any in-memory overrides
+  const links = pairs.map((p) => {
+    const carcCode = (p.ReasonCode1 ?? "").trim();
+    const rarcCode = (p.RemarkCode1 ?? "").trim() || "NONE";
+
+    const groupCode = carcCode.startsWith("CO")
+      ? "CO"
+      : carcCode.startsWith("PR")
+      ? "PR"
+      : carcCode.startsWith("OA")
+      ? "OA"
+      : carcCode.startsWith("PI")
+      ? "PI"
+      : "Other";
+
+    let isDenial = groupCode !== "PR";
+
+    const key = makeCarcRarcKey(carcCode, rarcCode);
+    const override = carcRarcOverrides.get(key);
+    if (override && typeof override.isDenial === "boolean") {
+      isDenial = override.isDenial;
+    }
+
+    return {
+      carcCode,
+      rarcCode,
+      isDenial,
+      category: override?.category ?? null,
+      carcDescription:
+        carcMap.get(carcCode) || (p.ReasonCodeDescription ?? "") || undefined,
+      rarcDescription:
+        rarcMap.get(rarcCode) || (p.Remark1Desc ?? "") || undefined,
+      notes: override?.notes ?? null,
+      actions: actionsByRarc.get(rarcCode) ?? [],
+    };
+  });
+
+  return links;
+}
+
 // --- Denial Rules configuration (backed by SQL table DenialRule) ---
 
 type DenialRuleRecord = {
@@ -1965,76 +2107,9 @@ app.get("/api/carc-rarc-links/with-actions", async (req, res) => {
   try {
     const tStart = Date.now();
 
-    // 1) Distinct CARC + RARC pairs seen in denied charges
-    const [pairs, remarkSolutions] = await prisma.$transaction([
-      prisma.chargesReportData.groupBy({
-        by: ["ReasonCode1", "RemarkCode1", "ReasonCodeDescription", "Remark1Desc"],
-        where: {
-          Denial: "Yes",
-          ReasonCode1: { not: null },
-        },
-        orderBy: {
-          ReasonCode1: "asc",
-        },
-      }),
-      prisma.remarkCodeSolution.findMany({
-        where: {
-          RemarkCode: { not: null },
-          Solution: { not: null },
-        },
-        orderBy: [{ RemarkCode: "asc" }, { StepNumber: "asc" }],
-      }),
-    ]);
-
-    // 2) Build actions lookup by RARC code from RemarkCodeSolution
-    const actionsByRarc = new Map<string, any[]>();
-    for (const s of remarkSolutions) {
-      const code = (s.RemarkCode ?? "").trim();
-      if (!code) continue;
-      if (!actionsByRarc.has(code)) {
-        actionsByRarc.set(code, []);
-      }
-      actionsByRarc.get(code)!.push({
-        id: s.Id,
-        actionOrder: s.StepNumber ?? 0,
-        actionText: s.Solution ?? "",
-      });
-    }
-
-    // 3) Build link objects expected by the frontend, applying any in-memory overrides
-    const links = pairs.map((p) => {
-      const carcCode = (p.ReasonCode1 ?? "").trim();
-      const rarcCode = (p.RemarkCode1 ?? "").trim() || "NONE";
-
-      const groupCode = carcCode.startsWith("CO")
-        ? "CO"
-        : carcCode.startsWith("PR")
-        ? "PR"
-        : carcCode.startsWith("OA")
-        ? "OA"
-        : carcCode.startsWith("PI")
-        ? "PI"
-        : "Other";
-
-      let isDenial = groupCode !== "PR";
-
-      const key = makeCarcRarcKey(carcCode, rarcCode);
-      const override = carcRarcOverrides.get(key);
-      if (override && typeof override.isDenial === "boolean") {
-        isDenial = override.isDenial;
-      }
-
-      return {
-        carcCode,
-        rarcCode,
-        isDenial,
-        category: override?.category ?? null,
-        carcDescription: p.ReasonCodeDescription ?? "",
-        rarcDescription: p.Remark1Desc ?? "",
-        notes: override?.notes ?? null,
-        actions: actionsByRarc.get(rarcCode) ?? [],
-      };
-    });
+    // Load links using the shared helper that mirrors the previous
+    // getCarcRarcLinksWithActions() logic (links + actions + descriptions).
+    const links = await getCarcRarcLinksWithActions();
 
     // 4) Optional search and filter parameters (used by CARC/RARC Master page)
     const { search, group, denial } = req.query;
