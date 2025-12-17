@@ -27,13 +27,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { 
-  ArrowLeft, 
-  Calendar, 
-  DollarSign, 
-  FileText, 
-  Building2, 
-  User, 
+import {
+  ArrowLeft,
+  Calendar,
+  DollarSign,
+  FileText,
+  Building2,
+  User,
   AlertCircle,
   CheckCircle,
   Send,
@@ -52,7 +52,8 @@ import {
   ChevronRight,
   Lightbulb,
   Bot,
-  Sparkles
+  Sparkles,
+  Trash2,
 } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { toast } from "@/hooks/use-toast";
@@ -101,6 +102,17 @@ const NOTE_CATEGORY_OPTIONS = [
   "Internal",
 ];
 
+type ChargeNoteRecord = {
+  Id: number;
+  ChargeReportDataId: number | string;
+  NoteCategoryName: string | null;
+  Note: string;
+  CreatedBy: string;
+  CreatedDate: string;
+  ModifiedBy?: string | null;
+  ModifiedDate?: string | null;
+};
+
 export default function ChargeDetailsPage() {
   const [, params] = useRoute("/charges/:id");
   const chargeId = params?.id;
@@ -121,9 +133,22 @@ export default function ChargeDetailsPage() {
     chargeNote: "",
     noteCategoryName: "",
   });
+  const [editingNoteId, setEditingNoteId] = useState<number | null>(null);
+  const [noteErrors, setNoteErrors] = useState<{ note: string; category: string }>({
+    note: "",
+    category: "",
+  });
+  const [noteDialogOpen, setNoteDialogOpen] = useState(false);
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [noteToDeleteId, setNoteToDeleteId] = useState<number | null>(null);
 
   const { data: charge, isLoading, error } = useQuery<ChargeReportData>({
     queryKey: [`/api/charges/${chargeId}`],
+    enabled: !!chargeId,
+  });
+
+  const { data: chargeNotes, isLoading: notesLoading, error: notesError } = useQuery<ChargeNoteRecord[]>({
+    queryKey: [`/api/charges/${chargeId}/notes`],
     enabled: !!chargeId,
   });
 
@@ -240,25 +265,58 @@ export default function ChargeDetailsPage() {
     },
   });
 
-  const updateNoteMutation = useMutation({
-    mutationFn: async (data: { ChargeNote: string; NoteCategoryName: string }) => {
-      const response = await apiRequest("PATCH", `/api/charges/${chargeId}`, {
-        ...data,
-        ChargeNoteDate: new Date().toISOString(),
-      });
+  const saveNoteMutation = useMutation({
+    mutationFn: async (payload: { id?: number | null; note: string; noteCategoryName: string }) => {
+      const body = {
+        note: payload.note,
+        noteCategoryName: payload.noteCategoryName,
+      };
+
+      if (payload.id) {
+        const response = await apiRequest("PATCH", `/api/charge-notes/${payload.id}`, body);
+        return response.json();
+      }
+
+      const response = await apiRequest("POST", `/api/charges/${chargeId}/notes`, body);
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: [`/api/charges/${chargeId}`] });
+      queryClient.invalidateQueries({ queryKey: [`/api/charges/${chargeId}/notes`] });
+      setEditingNoteId(null);
+      setNoteFormData({ chargeNote: "", noteCategoryName: "" });
+      setNoteDialogOpen(false);
+      setNoteErrors({ note: "", category: "" });
       toast({
         title: "Note Saved",
-        description: "Charge note has been updated successfully.",
+        description: "Charge note has been saved successfully.",
       });
     },
     onError: (error: Error) => {
       toast({
         title: "Error",
         description: error.message || "Failed to save note.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const deleteNoteMutation = useMutation({
+    mutationFn: async (id: number) => {
+      await apiRequest("DELETE", `/api/charge-notes/${id}`);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: [`/api/charges/${chargeId}/notes`] });
+      setDeleteDialogOpen(false);
+      setNoteToDeleteId(null);
+      toast({
+        title: "Note Deleted",
+        description: "Charge note has been deleted.",
+      });
+    },
+    onError: (error: Error) => {
+      toast({
+        title: "Error",
+        description: error.message || "Failed to delete note.",
         variant: "destructive",
       });
     },
@@ -294,17 +352,26 @@ export default function ChargeDetailsPage() {
   };
 
   const handleSaveNote = () => {
+    const errors = { note: "", category: "" };
+    let hasError = false;
+
     if (!noteFormData.chargeNote.trim()) {
-      toast({
-        title: "Validation Error",
-        description: "Please enter a note before saving.",
-        variant: "destructive",
-      });
-      return;
+      errors.note = "Charge Note is required.";
+      hasError = true;
     }
-    updateNoteMutation.mutate({
-      ChargeNote: noteFormData.chargeNote,
-      NoteCategoryName: noteFormData.noteCategoryName,
+
+    if (!noteFormData.noteCategoryName || !noteFormData.noteCategoryName.trim()) {
+      errors.category = "Note Category is required.";
+      hasError = true;
+    }
+
+    setNoteErrors(errors);
+    if (hasError) return;
+
+    saveNoteMutation.mutate({
+      id: editingNoteId ?? undefined,
+      note: noteFormData.chargeNote,
+      noteCategoryName: noteFormData.noteCategoryName,
     });
   };
 
@@ -369,7 +436,7 @@ export default function ChargeDetailsPage() {
 
   return (
     <div className="space-y-6">
-      {/* Edit Dialog */}
+      {/* Edit Charge Dialog */}
       <Dialog open={editDialogOpen} onOpenChange={setEditDialogOpen}>
         <DialogContent className="sm:max-w-[500px]" data-testid="dialog-edit-charge">
           <DialogHeader>
@@ -461,20 +528,168 @@ export default function ChargeDetailsPage() {
             </div>
           </div>
           <DialogFooter>
-            <Button 
-              variant="outline" 
+            <Button
+              variant="outline"
               onClick={() => setEditDialogOpen(false)}
               data-testid="button-cancel-edit"
             >
               Cancel
             </Button>
-            <Button 
-              onClick={handleEditSubmit} 
+            <Button
+              onClick={handleEditSubmit}
               disabled={updateChargeMutation.isPending}
               data-testid="button-save-edit"
             >
               {updateChargeMutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Save Changes
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Add / Edit Note Dialog */}
+      <Dialog
+        open={noteDialogOpen}
+        onOpenChange={(open) => {
+          setNoteDialogOpen(open);
+          if (!open) {
+            setEditingNoteId(null);
+            setNoteFormData({ chargeNote: "", noteCategoryName: "" });
+            setNoteErrors({ note: "", category: "" });
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-[500px]" data-testid="dialog-charge-note">
+          <DialogHeader>
+            <DialogTitle>{editingNoteId ? "Update Note" : "Add New Note"}</DialogTitle>
+            <DialogDescription>
+              {editingNoteId
+                ? "Update the selected note for this charge."
+                : "Add a new note for this charge."}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 py-4">
+            <div className="grid gap-2">
+              <Label htmlFor="noteCategory-modal">Note Category</Label>
+              <Select
+                value={noteFormData.noteCategoryName || ""}
+                onValueChange={(value) => {
+                  setNoteFormData({ ...noteFormData, noteCategoryName: value });
+                  setNoteErrors((prev) => ({ ...prev, category: "" }));
+                }
+                }
+              >
+                <SelectTrigger id="noteCategory-modal" data-testid="select-note-category-modal" className="cursor-pointer">
+                  <SelectValue placeholder="Select category" className="cursor-pointer" />
+                </SelectTrigger>
+                <SelectContent>
+                  {NOTE_CATEGORY_OPTIONS.map((category) => (
+                    <SelectItem
+                      key={category}
+                      value={category}
+                      data-testid={`option-category-modal-${category
+                        .toLowerCase()
+                        .replace(" ", "-")}`}
+                      className="cursor-pointer"
+                    >
+                      {category}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {noteErrors.category && (
+                <p className="text-xs text-red-500" data-testid="error-note-category">
+                  {noteErrors.category}
+                </p>
+              )}
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="chargeNote-modal">Charge Note</Label>
+              <Textarea
+                id="chargeNote-modal"
+                placeholder="Enter your note here..."
+                rows={4}
+                value={noteFormData.chargeNote}
+                onChange={(e) => {
+                  setNoteFormData({ ...noteFormData, chargeNote: e.target.value });
+                  if (noteErrors.note) {
+                    setNoteErrors((prev) => ({ ...prev, note: "" }));
+                  }
+                }}
+                data-testid="textarea-charge-note-modal"
+              />
+              {noteErrors.note && (
+                <p className="text-xs text-red-500" data-testid="error-charge-note">
+                  {noteErrors.note}
+                </p>
+              )}
+            </div>
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => { setNoteDialogOpen(false); setNoteErrors({ note: "", category: "" }); }}
+              data-testid="button-cancel-note"
+              className="cursor-pointer"
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={handleSaveNote}
+              disabled={saveNoteMutation.isPending}
+              data-testid="button-save-note-modal"
+              className="cursor-pointer"
+            >
+              {saveNoteMutation.isPending && (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              )}
+              Save Note
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete Note Confirmation Dialog */}
+      <Dialog
+        open={deleteDialogOpen}
+        onOpenChange={(open) => {
+          setDeleteDialogOpen(open);
+          if (!open) {
+            setNoteToDeleteId(null);
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-[400px]" data-testid="dialog-delete-note">
+          <DialogHeader>
+            <DialogTitle>Delete Note</DialogTitle>
+            <DialogDescription>
+              Are you sure you want to delete this note? This action cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setDeleteDialogOpen(false)}
+              data-testid="button-cancel-delete-note"
+              className="cursor-pointer"
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                if (noteToDeleteId != null) {
+                  deleteNoteMutation.mutate(noteToDeleteId);
+                }
+              }}
+              disabled={deleteNoteMutation.isPending}
+              data-testid="button-confirm-delete-note"
+              className="cursor-pointer"
+            >
+              {deleteNoteMutation.isPending && (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              )}
+              Delete
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -530,12 +745,12 @@ export default function ChargeDetailsPage() {
       </div>
 
       <Tabs defaultValue="overview" className="w-full">
-        <TabsList className="grid w-full grid-cols-5">
-          <TabsTrigger value="overview" data-testid="tab-overview">Overview</TabsTrigger>
-          <TabsTrigger value="financial" data-testid="tab-financial">Financial</TabsTrigger>
-          <TabsTrigger value="insurance" data-testid="tab-insurance">Insurance</TabsTrigger>
-          <TabsTrigger value="providers" data-testid="tab-providers">Providers</TabsTrigger>
-          <TabsTrigger value="workflow" data-testid="tab-workflow">Workflow</TabsTrigger>
+        <TabsList className="grid w-full grid-cols-5 cursor-pointer">
+          <TabsTrigger value="overview" data-testid="tab-overview" className="cursor-pointer">Overview</TabsTrigger>
+          <TabsTrigger value="financial" data-testid="tab-financial" className="cursor-pointer">Financial</TabsTrigger>
+          <TabsTrigger value="insurance" data-testid="tab-insurance" className="cursor-pointer">Insurance</TabsTrigger>
+          <TabsTrigger value="providers" data-testid="tab-providers" className="cursor-pointer">Providers</TabsTrigger>
+          <TabsTrigger value="workflow" data-testid="tab-workflow" className="cursor-pointer">Workflow</TabsTrigger>
         </TabsList>
 
         {/* OVERVIEW TAB */}
@@ -752,7 +967,7 @@ export default function ChargeDetailsPage() {
                         <p className="text-sm text-amber-700">{denialActions.groupRule.DenialHint}</p>
                       </div>
                     )}
-                    
+
                     {/* AI Recommendations Section */}
                     {(aiResponse || denialActions.llmCache) && (
                       <>
@@ -966,7 +1181,7 @@ export default function ChargeDetailsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-2 gap-4">
-                  <DetailRow label="Company ID" value={c.InsuranceCompanyId} />
+                <DetailRow label="Company ID" value={c.InsuranceCompanyId} />
                 <DetailRow label="Company Name" value={c.InsuranceCompanyName} />
                 <DetailRow label="Company Name" value={c.InsuranceCompanyName} />
                 <DetailRow label="Company Type" value={c.CompanyType} />
@@ -1049,7 +1264,7 @@ export default function ChargeDetailsPage() {
                 <div className="grid grid-cols-3 gap-6">
                   <div className="space-y-3">
                     <p className="text-sm font-medium text-blue-600">Primary</p>
-                      <DetailRow label="Company ID" value={charge.ChargePrimaryCompanyId} />
+                    <DetailRow label="Company ID" value={charge.ChargePrimaryCompanyId} />
                     <DetailRow label="Company Name" value={charge.ChargePrimaryCompanyName} />
                     <DetailRow label="Company Type" value={charge.ChargePrimaryCompanyType} />
                   </div>
@@ -1061,7 +1276,7 @@ export default function ChargeDetailsPage() {
                   </div>
                   <div className="space-y-3">
                     <p className="text-sm font-medium text-orange-600">Tertiary</p>
-                      <DetailRow label="Company ID" value={charge.ChargeTertiaryCompanyId} />
+                    <DetailRow label="Company ID" value={charge.ChargeTertiaryCompanyId} />
                     <DetailRow label="Company Name" value={charge.ChargeTertiaryCompanyName} />
                     <DetailRow label="Company Type" value={charge.ChargeTertiaryCompanyType} />
                   </div>
@@ -1202,96 +1417,130 @@ export default function ChargeDetailsPage() {
 
             {/* Interactive Notes Section */}
             <Card className="md:col-span-2">
-              <CardHeader className="pb-3">
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <MessageSquare className="h-4 w-4 text-muted-foreground" />
-                  Notes & Comments
-                </CardTitle>
-                <CardDescription>
-                  View and update charge notes and comments
-                </CardDescription>
+              <CardHeader className="pb-3 flex flex-row items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <MessageSquare className="h-4 w-4 text-muted-foreground" />
+                    Notes & Comments
+                  </CardTitle>
+                  <CardDescription>
+                    View and update charge notes and comments
+                  </CardDescription>
+                </div>
+                <Button
+                  size="sm"
+                  className="gap-1 cursor-pointer"
+                  onClick={() => {
+                    setEditingNoteId(null);
+                    setNoteFormData({ chargeNote: "", noteCategoryName: "" });
+                    setNoteDialogOpen(true);
+                  }}
+                  data-testid="button-add-note"
+                >
+                  <MessageSquare className="h-3 w-3" />
+                  Add Note
+                </Button>
               </CardHeader>
               <CardContent className="space-y-6">
-                {/* Existing Note Display */}
-                {charge.chargeNote && (
-                  <div className="bg-muted/50 rounded-lg p-4 space-y-2" data-testid="container-existing-note">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <Badge variant="secondary" data-testid="badge-note-category">
-                          {charge.NoteCategoryName || "General"}
-                        </Badge>
-                        {charge.ChargeNoteDate && (
-                          <span className="text-xs text-muted-foreground" data-testid="text-note-date">
-                            <Clock className="h-3 w-3 inline mr-1" />
-                            {new Date(charge.ChargeNoteDate).toLocaleString()}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <p className="text-sm" data-testid="text-existing-note">{charge.ChargeNote}</p>
+                {/* Existing Notes Table */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-sm font-medium">Existing Notes</h4>
+                    {notesLoading && (
+                      <span className="text-xs text-muted-foreground flex items-center gap-1">
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        Loading notes...
+                      </span>
+                    )}
                   </div>
-                )}
-
-                {/* Add/Update Note Form */}
-                <div className="space-y-4 border-t pt-4">
-                  <h4 className="text-sm font-medium">
-                    {charge.ChargeNote ? "Update Note" : "Add New Note"}
-                  </h4>
-                  <div className="grid gap-4">
-                    <div className="grid gap-2">
-                      <Label htmlFor="noteCategory">Note Category</Label>
-                      <Select
-                        value={noteFormData.noteCategoryName || charge.NoteCategoryName || ""}
-                        onValueChange={(value) =>
-                          setNoteFormData({ ...noteFormData, noteCategoryName: value })
-                        }
-                      >
-                        <SelectTrigger id="noteCategory" data-testid="select-note-category">
-                          <SelectValue placeholder="Select category" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {NOTE_CATEGORY_OPTIONS.map((category) => (
-                            <SelectItem 
-                              key={category} 
-                              value={category}
-                              data-testid={`option-category-${category.toLowerCase().replace(' ', '-')}`}
-                            >
-                              {category}
-                            </SelectItem>
+                  {notesError && (
+                    <p className="text-xs text-red-600">
+                      Failed to load notes.
+                    </p>
+                  )}
+                  {chargeNotes && chargeNotes.length > 0 ? (
+                    <div className="border rounded-md overflow-hidden" data-testid="table-charge-notes">
+                      <table className="w-full text-sm">
+                        <thead className="bg-muted/50">
+                          <tr>
+                            <th className="px-3 py-2 text-left font-medium text-xs text-muted-foreground">Category</th>
+                            <th className="px-3 py-2 text-left font-medium text-xs text-muted-foreground">Note</th>
+                            <th className="px-3 py-2 text-left font-medium text-xs text-muted-foreground">Created By</th>
+                            <th className="px-3 py-2 text-left font-medium text-xs text-muted-foreground">Created Date</th>
+                            <th className="px-3 py-2 text-left font-medium text-xs text-muted-foreground">Modified By</th>
+                            <th className="px-3 py-2 text-left font-medium text-xs text-muted-foreground">Modified Date</th>
+                            <th className="px-3 py-2 text-right font-medium text-xs text-muted-foreground">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {chargeNotes.map((n) => (
+                            <tr key={n.Id} className="border-t">
+                              <td className="px-3 py-2 align-top">
+                                <Badge variant="secondary">
+                                  {n.NoteCategoryName || "General"}
+                                </Badge>
+                              </td>
+                              <td className="px-3 py-2 align-top max-w-md">
+                                <p className="text-sm whitespace-pre-wrap break-words">
+                                  {n.Note}
+                                </p>
+                              </td>
+                              <td className="px-3 py-2 align-top text-xs text-muted-foreground">
+                                {n.CreatedBy}
+                              </td>
+                              <td className="px-3 py-2 align-top text-xs text-muted-foreground">
+                                {n.CreatedDate ? new Date(n.CreatedDate).toLocaleString() : "-"}
+                              </td>
+                              <td className="px-3 py-2 align-top text-xs text-muted-foreground">
+                                {n.ModifiedBy ? n.ModifiedBy : "-"}
+                              </td>
+                              <td className="px-3 py-2 align-top text-xs text-muted-foreground">
+                                {n.ModifiedDate ? new Date(n.ModifiedDate).toLocaleString() : "-"}
+                              </td>
+                              <td className="px-3 py-2 align-top text-right space-x-1">
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-7 px-2 text-xs cursor-pointer"
+                                  onClick={() => {
+                                    setEditingNoteId(n.Id);
+                                    setNoteFormData({
+                                      chargeNote: n.Note,
+                                      noteCategoryName: n.NoteCategoryName || "",
+                                    });
+                                    setNoteDialogOpen(true);
+                                  }}
+                                  data-testid={`button-edit-note-${n.Id}`}
+                                >
+                                  <FileEdit className="h-3 w-3 mr-1" />
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-7 px-2 text-xs text-red-600 hover:text-red-700 cursor-pointer"
+                                  onClick={() => {
+                                    setNoteToDeleteId(n.Id);
+                                    setDeleteDialogOpen(true);
+                                  }}
+                                  disabled={deleteNoteMutation.isPending}
+                                  data-testid={`button-delete-note-${n.Id}`}
+                                >
+                                  <Trash2 className="h-3 w-3 mr-1" />
+                                </Button>
+                              </td>
+                            </tr>
                           ))}
-                        </SelectContent>
-                      </Select>
+                        </tbody>
+                      </table>
                     </div>
-                    <div className="grid gap-2">
-                      <Label htmlFor="chargeNote">Charge Note</Label>
-                      <Textarea
-                        id="chargeNote"
-                        placeholder="Enter your note here..."
-                        rows={4}
-                        value={noteFormData.chargeNote || charge.ChargeNote || ""}
-                        onChange={(e) =>
-                          setNoteFormData({ ...noteFormData, chargeNote: e.target.value })
-                        }
-                        data-testid="textarea-charge-note"
-                      />
-                    </div>
-                    <Button 
-                      onClick={handleSaveNote} 
-                      disabled={updateNoteMutation.isPending}
-                      className="w-fit"
-                      data-testid="button-save-note"
-                    >
-                      {updateNoteMutation.isPending ? (
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      ) : (
-                        <Save className="mr-2 h-4 w-4" />
-                      )}
-                      Save Note
-                    </Button>
-                  </div>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">
+                      No notes have been added for this charge yet.
+                    </p>
+                  )}
                 </div>
 
-                <Separator />
+                <Separator className="mt-2" />
 
                 {/* Non-Billable Comments and Other Info */}
                 <div className="grid grid-cols-2 gap-4">

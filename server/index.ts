@@ -1586,6 +1586,154 @@ app.patch("/api/charges/:id", async (req, res) => {
   }
 });
 
+// --- Charge Notes API (per-charge notes history) ---
+
+// Get all notes for a given charge (by ChargesReportData Id)
+app.get("/api/charges/:id/notes", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) {
+    return res.status(400).json({ message: "Invalid charge id" });
+  }
+
+  try {
+    const notes = await (prisma as any).chargeNote.findMany({
+      where: { ChargeReportDataId: BigInt(id) },
+      orderBy: { CreatedDate: "desc" },
+    });
+
+    return res.json(notes);
+  } catch (err) {
+    console.error("Error in GET /api/charges/:id/notes:", err);
+    return res.status(500).json({ message: "Failed to load charge notes" });
+  }
+});
+
+// Create a new note for a charge
+app.post("/api/charges/:id/notes", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) {
+    return res.status(400).json({ message: "Invalid charge id" });
+  }
+
+  const { note, noteCategoryName } = req.body ?? {};
+
+  if (!note || typeof note !== "string" || note.trim() === "") {
+    return res.status(400).json({ message: "note is required" });
+  }
+
+  try {
+    const charge = await prisma.chargesReportData.findUnique({
+      where: { Id: BigInt(id) },
+      select: { Id: true },
+    });
+
+    if (!charge) {
+      return res.status(404).json({ message: "Charge not found" });
+    }
+
+    const created = await (prisma as any).chargeNote.create({
+      data: {
+        ChargeReportDataId: charge.Id,
+        Note: note.trim(),
+        NoteCategoryName:
+          typeof noteCategoryName === "string" && noteCategoryName.trim() !== ""
+            ? noteCategoryName.trim()
+            : null,
+        CreatedBy: (user.email ?? "SYSTEM").substring(0, 15),
+        CreatedDate: new Date(),
+      } as any,
+    });
+
+    return res.status(201).json(created);
+  } catch (err) {
+    console.error("Error in POST /api/charges/:id/notes:", err);
+    return res.status(500).json({ message: "Failed to create charge note" });
+  }
+});
+
+// Update an existing charge note
+app.patch("/api/charge-notes/:id", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) {
+    return res.status(400).json({ message: "Invalid note id" });
+  }
+
+  const { note, noteCategoryName } = req.body ?? {};
+
+  if (
+    (note === undefined || note === null) &&
+    (noteCategoryName === undefined || noteCategoryName === null)
+  ) {
+    return res.status(400).json({ message: "No updatable fields provided" });
+  }
+
+  const data: any = {
+    ModifiedBy: (user.email ?? "SYSTEM").substring(0, 15),
+    ModifiedDate: new Date(),
+  };
+
+  if (typeof note === "string") {
+    if (note.trim() === "") {
+      return res.status(400).json({ message: "note cannot be empty" });
+    }
+    data.Note = note.trim();
+  }
+
+  if (typeof noteCategoryName === "string") {
+    data.NoteCategoryName =
+      noteCategoryName.trim() === "" ? null : noteCategoryName.trim();
+  }
+
+  try {
+    const updated = await (prisma as any).chargeNote.update({
+      where: { Id: id },
+      data,
+    });
+
+    return res.json(updated);
+  } catch (err: any) {
+    console.error("Error in PATCH /api/charge-notes/:id:", err);
+    if (err?.code === "P2025") {
+      return res.status(404).json({ message: "Charge note not found" });
+    }
+    return res.status(500).json({ message: "Failed to update charge note" });
+  }
+});
+
+// Delete a charge note
+app.delete("/api/charge-notes/:id", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) {
+    return res.status(400).json({ message: "Invalid note id" });
+  }
+
+  try {
+    await (prisma as any).chargeNote.delete({
+      where: { Id: id },
+    });
+
+    return res.status(204).end();
+  } catch (err: any) {
+    console.error("Error in DELETE /api/charge-notes/:id:", err);
+    if (err?.code === "P2025") {
+      return res.status(404).json({ message: "Charge note not found" });
+    }
+    return res.status(500).json({ message: "Failed to delete charge note" });
+  }
+});
+
 // --- Denials API (used by Denials Workbench page) ---
 
 // Distinct list of payers for filter dropdown

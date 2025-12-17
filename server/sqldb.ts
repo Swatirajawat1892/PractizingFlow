@@ -21,6 +21,7 @@ export const connectDB = async () => {
   try {
     const pool = await sql.connect(config);
     console.log("SQL Connected");
+    console.log("<<<localhost is running on port 4000>>>");
     return pool;
   } catch (err: any) {
     console.log("SQL ERROR:", err);
