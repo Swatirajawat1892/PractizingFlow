@@ -4,7 +4,7 @@ generator client {
 
 datasource db {
   provider = "sqlserver"
-  url = env("DATABASE_URL")
+  url      = env("DATABASE_URL")
   // url = "sqlserver://DESKTOP-3IMK2OM:1433;database=PI_DEMO_CLINIC;user={testdb};password={StrongPassw0rd!123};encrypt=true;trustServerCertificate=true"
 }
 
@@ -90,11 +90,11 @@ model DenialRule {
   RarcCode  String? @db.VarChar(20)
   GroupCode String? @db.VarChar(5)
 
-  IsDenial  Boolean @default(true)
-  Category  String? @db.VarChar(100)
-  Priority  Int     @default(0)
-  Notes     String? @db.VarChar(2000)
-  IsActive  Boolean @default(true)
+  IsDenial Boolean @default(true)
+  Category String? @db.VarChar(100)
+  Priority Int     @default(0)
+  Notes    String? @db.VarChar(2000)
+  IsActive Boolean @default(true)
 }
 
 model AppSetting {
@@ -274,6 +274,20 @@ model CatalystChargeNotes {
   CreatedDate  DateTime? @db.Date
   PatientId    Int?
   CategoryId   Int?
+}
+
+model ChargeNote {
+  Id                 Int               @id @default(autoincrement())
+  ChargeReportDataId BigInt
+  NoteCategoryName   String?           @db.VarChar(200)
+  Note               String            @db.VarChar(2000)
+  CreatedBy          String            @db.VarChar(15)
+  CreatedDate        DateTime          @db.DateTime
+  ModifiedBy         String?           @db.VarChar(15)
+  ModifiedDate       DateTime?         @db.DateTime
+  Charge             ChargesReportData @relation(fields: [ChargeReportDataId], references: [Id], onDelete: Cascade)
+
+  @@index([ChargeReportDataId])
 }
 
 model Charge {
@@ -540,162 +554,163 @@ model ChargesForCatalystExcel {
 }
 
 model ChargesReportData {
-  Id                                 BigInt    @id(map: "PK__ChargesR__3214EC072016890E") @default(autoincrement())
+  Id                                 BigInt       @id(map: "PK__ChargesR__3214EC072016890E") @default(autoincrement())
   ChargeId                           Int?
-  ChargePostDate                     DateTime? @db.Date
-  DosDate                            DateTime? @db.Date
-  CptCode                            String?   @db.VarChar(10)
-  Description                        String?   @db.VarChar(200)
-  ChargeAmount                       Float?    @db.Money
-  Payment                            Float?    @db.Money
-  Adjustment                         Float?    @db.Money
-  DueAmount                          Float?    @db.Money
-  Aging                              String?   @db.VarChar(35)
-  AgingText                          String?   @db.VarChar(35)
-  AdjustmentCode                     String?   @db.VarChar(100)
-  Denial                             String?   @db.VarChar(50)
+  ChargePostDate                     DateTime?    @db.Date
+  DosDate                            DateTime?    @db.Date
+  CptCode                            String?      @db.VarChar(10)
+  Description                        String?      @db.VarChar(200)
+  ChargeAmount                       Float?       @db.Money
+  Payment                            Float?       @db.Money
+  Adjustment                         Float?       @db.Money
+  DueAmount                          Float?       @db.Money
+  Aging                              String?      @db.VarChar(35)
+  AgingText                          String?      @db.VarChar(35)
+  AdjustmentCode                     String?      @db.VarChar(100)
+  Denial                             String?      @db.VarChar(50)
   InsuranceCompanyId                 Int?
-  InsuranceCompanyName               String?   @db.VarChar(200)
-  CompanyType                        String?   @db.VarChar(200)
+  InsuranceCompanyName               String?      @db.VarChar(200)
+  CompanyType                        String?      @db.VarChar(200)
   PerforingProviderId                Int?
-  PerforingProviderName              String?   @db.VarChar(200)
-  PaymentReceived                    String?   @db.VarChar(50)
+  PerforingProviderName              String?      @db.VarChar(200)
+  PaymentReceived                    String?      @db.VarChar(50)
   ClaimId                            Int?
-  ClaimSentDate                      DateTime? @db.Date
-  ClaimStatus                        String?   @db.VarChar(50)
+  ClaimSentDate                      DateTime?    @db.Date
+  ClaimStatus                        String?      @db.VarChar(50)
   PerformingFacilityId               Int?
-  PerformingFacilityName             String?   @db.VarChar(100)
-  CreatedDate                        DateTime? @default(now(), map: "DF__ChargesRe__Creat__40064DAA") @db.DateTime
-  DenialAmount                       Float?    @db.Money
-  DueBy                              String?   @db.VarChar(50)
-  ClaimSent                          String?   @db.VarChar(10)
-  PaymentPostDate                    String?   @db.VarChar(30)
-  RemitDate                          String?   @db.VarChar(30)
+  PerformingFacilityName             String?      @db.VarChar(100)
+  CreatedDate                        DateTime?    @default(now(), map: "DF__ChargesRe__Creat__40064DAA") @db.DateTime
+  DenialAmount                       Float?       @db.Money
+  DueBy                              String?      @db.VarChar(50)
+  ClaimSent                          String?      @db.VarChar(10)
+  PaymentPostDate                    String?      @db.VarChar(30)
+  RemitDate                          String?      @db.VarChar(30)
   InvoiceId                          Int?
   PatientCaseId                      Int?
-  BillingID                          String?   @db.VarChar(20)
-  FirstName                          String?   @db.VarChar(100)
-  LastName                           String?   @db.VarChar(100)
-  DOB                                DateTime? @db.Date
+  BillingID                          String?      @db.VarChar(20)
+  FirstName                          String?      @db.VarChar(100)
+  LastName                           String?      @db.VarChar(100)
+  DOB                                DateTime?    @db.Date
   PatientId                          Int?
-  PatientUId                         String?   @db.VarChar(50)
-  InvoiceUId                         String?   @db.VarChar(50)
-  PatientCaseUId                     String?   @db.VarChar(50)
-  PerformingProviderUId              String?   @db.VarChar(50)
-  PatientName                        String?   @db.VarChar(200)
-  AccessionNumber                    String?   @db.VarChar(50)
-  AgingByPostDate                    String?   @db.VarChar(50)
-  AgingByPostDateText                String?   @db.VarChar(50)
-  FeeAmount                          Float?    @db.Money
-  ReasonCodeDescription              String?   @db.VarChar(2000)
-  WriteOffAmount                     Float?    @db.Money
-  WriteOffReasonCode                 String?   @db.VarChar(2000)
-  PatientPayment                     Float?    @db.Money
-  COGs                               Float?    @db.Money
+  PatientUId                         String?      @db.VarChar(50)
+  InvoiceUId                         String?      @db.VarChar(50)
+  PatientCaseUId                     String?      @db.VarChar(50)
+  PerformingProviderUId              String?      @db.VarChar(50)
+  PatientName                        String?      @db.VarChar(200)
+  AccessionNumber                    String?      @db.VarChar(50)
+  AgingByPostDate                    String?      @db.VarChar(50)
+  AgingByPostDateText                String?      @db.VarChar(50)
+  FeeAmount                          Float?       @db.Money
+  ReasonCodeDescription              String?      @db.VarChar(2000)
+  WriteOffAmount                     Float?       @db.Money
+  WriteOffReasonCode                 String?      @db.VarChar(2000)
+  PatientPayment                     Float?       @db.Money
+  COGs                               Float?       @db.Money
   BillProviderId                     Int?
-  BillProviderName                   String?   @db.VarChar(200)
+  BillProviderName                   String?      @db.VarChar(200)
   BillFacilityId                     Int?
-  BillFacilityName                   String?   @db.VarChar(200)
+  BillFacilityName                   String?      @db.VarChar(200)
   OrderringProviderId                Int?
-  OrderringProviderName              String?   @db.VarChar(200)
+  OrderringProviderName              String?      @db.VarChar(200)
   SupervisingProviderId              Int?
-  SupervisingProviderName            String?   @db.VarChar(200)
-  POS                                String?   @db.VarChar(10)
-  AuthorizationNumber                String?   @db.VarChar(100)
-  Mod1                               String?   @db.VarChar(5)
-  Mod2                               String?   @db.VarChar(5)
-  Mod3                               String?   @db.VarChar(5)
-  Mod4                               String?   @db.VarChar(5)
-  ICD1                               String?   @db.VarChar(10)
-  ICD2                               String?   @db.VarChar(10)
-  ICD3                               String?   @db.VarChar(10)
-  ICD4                               String?   @db.VarChar(10)
+  SupervisingProviderName            String?      @db.VarChar(200)
+  POS                                String?      @db.VarChar(10)
+  AuthorizationNumber                String?      @db.VarChar(100)
+  Mod1                               String?      @db.VarChar(5)
+  Mod2                               String?      @db.VarChar(5)
+  Mod3                               String?      @db.VarChar(5)
+  Mod4                               String?      @db.VarChar(5)
+  ICD1                               String?      @db.VarChar(10)
+  ICD2                               String?      @db.VarChar(10)
+  ICD3                               String?      @db.VarChar(10)
+  ICD4                               String?      @db.VarChar(10)
   QTY                                Int?
   RollUpQty                          Int?
-  RollUpAccessions                   String?   @db.VarChar(200)
-  IsRollUp                           String?   @db.VarChar(10)
-  Deleted                            String?   @db.VarChar(10)
-  RollUpRefAccession                 String?   @db.VarChar(20)
-  ReasonCode1                        String?   @db.VarChar(20)
-  ReasonCode2                        String?   @db.VarChar(20)
-  ReasonCode3                        String?   @db.VarChar(20)
-  ReasonCode4                        String?   @db.VarChar(20)
-  RemarkCode1                        String?   @db.VarChar(20)
-  RemarkCode2                        String?   @db.VarChar(20)
-  RemarkCode3                        String?   @db.VarChar(20)
-  RemarkCode4                        String?   @db.VarChar(20)
-  RemarkCodes                        String?   @db.VarChar(200)
+  RollUpAccessions                   String?      @db.VarChar(200)
+  IsRollUp                           String?      @db.VarChar(10)
+  Deleted                            String?      @db.VarChar(10)
+  RollUpRefAccession                 String?      @db.VarChar(20)
+  ReasonCode1                        String?      @db.VarChar(20)
+  ReasonCode2                        String?      @db.VarChar(20)
+  ReasonCode3                        String?      @db.VarChar(20)
+  ReasonCode4                        String?      @db.VarChar(20)
+  RemarkCode1                        String?      @db.VarChar(20)
+  RemarkCode2                        String?      @db.VarChar(20)
+  RemarkCode3                        String?      @db.VarChar(20)
+  RemarkCode4                        String?      @db.VarChar(20)
+  RemarkCodes                        String?      @db.VarChar(200)
   PrimaryInsuranceCompanyId          Int?
-  PrimaryPolicyNo                    String?   @db.VarChar(20)
-  PrimaryPolicyHolderName            String?   @db.VarChar(200)
-  PrimaryPolicyHolderDOB             String?   @db.VarChar(20)
-  PrimaryPolicyHolderRelation        String?   @db.VarChar(20)
-  PrimaryInsuranceCompanyName        String?   @db.VarChar(200)
-  PrimaryCompanyType                 String?   @db.VarChar(50)
+  PrimaryPolicyNo                    String?      @db.VarChar(20)
+  PrimaryPolicyHolderName            String?      @db.VarChar(200)
+  PrimaryPolicyHolderDOB             String?      @db.VarChar(20)
+  PrimaryPolicyHolderRelation        String?      @db.VarChar(20)
+  PrimaryInsuranceCompanyName        String?      @db.VarChar(200)
+  PrimaryCompanyType                 String?      @db.VarChar(50)
   SecondaryInsuranceCompanyId        Int?
-  SecondaryPolicyNo                  String?   @db.VarChar(20)
-  SecondaryPolicyHolderName          String?   @db.VarChar(200)
-  SecondaryPolicyHolderDOB           String?   @db.VarChar(20)
-  SecondaryPolicyHolderRelation      String?   @db.VarChar(20)
-  SecondaryInsuranceCompanyName      String?   @db.VarChar(200)
-  SecondaryCompanyType               String?   @db.VarChar(50)
-  Date30                             DateTime? @db.Date
-  Date60                             DateTime? @db.Date
-  Date90                             DateTime? @db.Date
-  Date120                            DateTime? @db.Date
-  PatientPhone                       String?   @db.VarChar(20)
-  PatientSSN                         String?   @db.VarChar(20)
-  PerformingQualification            String?   @db.VarChar(200)
-  OrderringQualification             String?   @db.VarChar(200)
+  SecondaryPolicyNo                  String?      @db.VarChar(20)
+  SecondaryPolicyHolderName          String?      @db.VarChar(200)
+  SecondaryPolicyHolderDOB           String?      @db.VarChar(20)
+  SecondaryPolicyHolderRelation      String?      @db.VarChar(20)
+  SecondaryInsuranceCompanyName      String?      @db.VarChar(200)
+  SecondaryCompanyType               String?      @db.VarChar(50)
+  Date30                             DateTime?    @db.Date
+  Date60                             DateTime?    @db.Date
+  Date90                             DateTime?    @db.Date
+  Date120                            DateTime?    @db.Date
+  PatientPhone                       String?      @db.VarChar(20)
+  PatientSSN                         String?      @db.VarChar(20)
+  PerformingQualification            String?      @db.VarChar(200)
+  OrderringQualification             String?      @db.VarChar(200)
   RefDcotorId                        Int?
-  RefDcotorName                      String?   @db.VarChar(100)
-  ChargeUId                          String?   @db.UniqueIdentifier
-  NoteCategoryName                   String?   @db.VarChar(200)
-  ChargeNote                         String?   @db.VarChar(2000)
-  ChargeNoteDate                     DateTime? @db.DateTime
+  RefDcotorName                      String?      @db.VarChar(100)
+  ChargeUId                          String?      @db.UniqueIdentifier
+  NoteCategoryName                   String?      @db.VarChar(200)
+  ChargeNote                         String?      @db.VarChar(2000)
+  ChargeNoteDate                     DateTime?    @db.DateTime
   IsBillable                         Boolean?
-  NonBillableComments                String?   @db.VarChar(500)
-  EmrBillingId                       String?   @db.VarChar(20)
-  PatientAccountNumber               String?   @db.VarChar(100)
-  ICNNumber                          String?   @db.VarChar(100)
-  PatientAccountNumberSecondary      String?   @db.VarChar(100)
-  ICNNumberSecondary                 String?   @db.VarChar(100)
-  AssignedTo                         String?   @db.VarChar(100)
-  AssignedBy                         String?   @db.VarChar(100)
-  AssignedDate                       DateTime? @db.Date
+  NonBillableComments                String?      @db.VarChar(500)
+  EmrBillingId                       String?      @db.VarChar(20)
+  PatientAccountNumber               String?      @db.VarChar(100)
+  ICNNumber                          String?      @db.VarChar(100)
+  PatientAccountNumberSecondary      String?      @db.VarChar(100)
+  ICNNumberSecondary                 String?      @db.VarChar(100)
+  AssignedTo                         String?      @db.VarChar(100)
+  AssignedBy                         String?      @db.VarChar(100)
+  AssignedDate                       DateTime?    @db.Date
+  ChargeNotes                        ChargeNote[]
   InWriteOffQueue                    Boolean?
-  WriteOffRequestReasonCode          String?   @db.VarChar(50)
-  WriteOffRequestReasonCodeDesc      String?   @db.VarChar(500)
-  WriteOffRequestComment             String?   @db.VarChar(500)
-  WriteOffRequestStatus              String?   @db.VarChar(50)
-  WriteOffRequestDate                DateTime? @db.DateTime
-  WriteOffRequestBy                  String?   @db.VarChar(50)
-  WriteOffRequestModifiedDate        DateTime? @db.DateTime
-  PrimarySentDate                    DateTime? @db.Date
-  SecondarySentDate                  DateTime? @db.Date
+  WriteOffRequestReasonCode          String?      @db.VarChar(50)
+  WriteOffRequestReasonCodeDesc      String?      @db.VarChar(500)
+  WriteOffRequestComment             String?      @db.VarChar(500)
+  WriteOffRequestStatus              String?      @db.VarChar(50)
+  WriteOffRequestDate                DateTime?    @db.DateTime
+  WriteOffRequestBy                  String?      @db.VarChar(50)
+  WriteOffRequestModifiedDate        DateTime?    @db.DateTime
+  PrimarySentDate                    DateTime?    @db.Date
+  SecondarySentDate                  DateTime?    @db.Date
   IsRejected                         Boolean?
-  RejectedPIN                        String?   @db.NVarChar(200)
-  PerformingProfessionalAbbreviation String?   @db.VarChar(100)
+  RejectedPIN                        String?      @db.NVarChar(200)
+  PerformingProfessionalAbbreviation String?      @db.VarChar(100)
   PatientStatementCount              Int?
-  PrimaryPriorAuthorizationNumber    String?   @db.VarChar(50)
-  SecondaryPriorAuthorizationNumber  String?   @db.VarChar(50)
+  PrimaryPriorAuthorizationNumber    String?      @db.VarChar(50)
+  SecondaryPriorAuthorizationNumber  String?      @db.VarChar(50)
   ChargePrimaryCompanyId             Int?
   ChargeSecondaryCompanyId           Int?
   ChargeTertiaryCompanyId            Int?
-  ChargePrimaryCompanyName           String?   @db.VarChar(100)
-  ChargeSecondaryCompanyName         String?   @db.VarChar(100)
-  ChargeTertiaryCompanyName          String?   @db.VarChar(100)
-  ChargePrimaryCompanyType           String?   @db.VarChar(30)
-  ChargeSecondaryCompanyType         String?   @db.VarChar(30)
-  ChargeTertiaryCompanyType          String?   @db.VarChar(30)
+  ChargePrimaryCompanyName           String?      @db.VarChar(100)
+  ChargeSecondaryCompanyName         String?      @db.VarChar(100)
+  ChargeTertiaryCompanyName          String?      @db.VarChar(100)
+  ChargePrimaryCompanyType           String?      @db.VarChar(30)
+  ChargeSecondaryCompanyType         String?      @db.VarChar(30)
+  ChargeTertiaryCompanyType          String?      @db.VarChar(30)
   IsMedicaidCharge                   Boolean?
   ReviewNeeded                       Boolean?
-  ReviewComments                     String?   @db.VarChar(1000)
-  Remark1Desc                        String?   @db.VarChar(2000)
-  Remark2Desc                        String?   @db.VarChar(2000)
-  Remark3Desc                        String?   @db.VarChar(2000)
-  Remark4Desc                        String?   @db.VarChar(2000)
-  Solution                           String?   @db.VarChar(Max)
+  ReviewComments                     String?      @db.VarChar(1000)
+  Remark1Desc                        String?      @db.VarChar(2000)
+  Remark2Desc                        String?      @db.VarChar(2000)
+  Remark3Desc                        String?      @db.VarChar(2000)
+  Remark4Desc                        String?      @db.VarChar(2000)
+  Solution                           String?      @db.VarChar(Max)
 }
 
 model ChargesReportData_Consolidate {
