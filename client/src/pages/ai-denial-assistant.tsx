@@ -2,7 +2,7 @@ import { useState, useRef, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/hooks/useAuth";
 import { apiRequest } from "@/lib/queryClient";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -172,12 +172,12 @@ export default function AIDenialAssistant() {
 
   return (
     <div className="min-h-screen bg-background">
-      <div className="container mx-auto p-4 lg:p-6">
+      <div className="container mx-auto">
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 lg:gap-6">
           {/* Main Chat Area */}
-          <div className="lg:col-span-2 h-full">
-            <Card className="flex flex-col h-full sm:h-[75vh] lg:h-[100%]">
-              <CardHeader className="border-b px-4 py-3 sm:px-6 sm:py-4">
+          <div className="lg:col-span-2">
+            <Card className="flex flex-col h-full max-h-[909px]">
+              <CardHeader className="border-b p-5">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex items-center gap-3">
                     <div className="bg-primary/10 p-2 rounded-lg">
@@ -207,9 +207,9 @@ export default function AIDenialAssistant() {
                 </div>
               </CardHeader>
 
-              <CardContent className="p-0 flex flex-col flex-1">
-                {/* Messages Area */}
-                <ScrollArea className="flex-1 px-3 py-3 sm:px-4 sm:py-4">
+              <CardContent className="p-5 flex flex-col flex-1 min-h-0">
+                {/* Messages Area (internal scroll only) */}
+                <ScrollArea className="flex-1">
                   <div className="space-y-4">
                     {messages.map((message, index) => (
                       <div
@@ -225,19 +225,18 @@ export default function AIDenialAssistant() {
                           </div>
                         )}
                         <div
-                          className={`max-w-[80%] rounded-lg p-4 ${
-                            message.role === "user"
+                          className={`max-w-[80%] rounded-lg p-4 ${message.role === "user"
                               ? "bg-primary text-primary-foreground"
                               : "bg-muted"
-                          }`}
+                            }`}
                         >
-                          <div className="text-[10px] sm:text-xs text-muted-foreground mb-1 flex items-center gap-2">
+                          <div className="text-[10px] sm:text-xs mb-1 flex items-center gap-2">
                             {message.role === "assistant" ? (
                               <span>AI</span>
                             ) : (
                               <span>You</span>
                             )}
-                            <span>{formatTime(message.timestamp)}</span>
+                            <span className="text-xs">{formatTime(message.timestamp)}</span>
                           </div>
                           <div className="whitespace-pre-wrap text-xs sm:text-sm leading-relaxed">
                             {message.content}
@@ -270,9 +269,10 @@ export default function AIDenialAssistant() {
                     <div ref={messagesEndRef} />
                   </div>
                 </ScrollArea>
-
+              </CardContent>
+              <CardFooter className="p-5 border-t">
                 {/* Suggested Prompts */}
-                <div className="p-3 sm:p-4 border-t space-y-3 sm:space-y-4">
+                <div className="space-y-3 sm:space-y-4">
                   <div className="text-xs sm:text-sm text-muted-foreground">Try asking:</div>
                   <div className="flex flex-wrap gap-2 sm:gap-3">
                     {suggestedPrompts.map((prompt, index) => (
@@ -281,7 +281,7 @@ export default function AIDenialAssistant() {
                         variant="outline"
                         size="sm"
                         onClick={() => handlePromptClick(prompt)}
-                        className="text-[11px] sm:text-xs px-2 py-1 sm:px-3 sm:py-1.5"
+                        className="text-[11px] sm:text-xs px-2 py-1 sm:px-3 sm:py-1.5 cursor-pointer"
                         data-testid={`suggested-prompt-${index}`}
                       >
                         {prompt}
@@ -304,7 +304,7 @@ export default function AIDenialAssistant() {
                       onClick={handleSendMessage}
                       disabled={!inputValue.trim() || chatMutation.isPending}
                       data-testid="send-button"
-                      className="w-full sm:w-auto"
+                      className="w-full sm:w-auto cursor-pointer"
                     >
                       {chatMutation.isPending ? (
                         <Loader2 className="h-4 w-4 animate-spin" />
@@ -313,9 +313,8 @@ export default function AIDenialAssistant() {
                       )}
                     </Button>
                   </div>
-
                 </div>
-              </CardContent>
+              </CardFooter>
             </Card>
           </div>
 
@@ -389,10 +388,10 @@ export default function AIDenialAssistant() {
               <CardHeader>
                 <CardTitle className="text-lg">Quick Actions</CardTitle>
               </CardHeader>
-              <CardContent className="space-y-2">
+              <CardContent className="space-y-2 " >
                 <Button
                   variant="outline"
-                  className="w-full justify-start gap-2"
+                  className="w-full justify-start gap-2 cursor-pointer"
                   onClick={() => navigate("/denials")}
                   data-testid="action-view-denials"
                 >
@@ -402,7 +401,7 @@ export default function AIDenialAssistant() {
                 </Button>
                 <Button
                   variant="outline"
-                  className="w-full justify-start gap-2"
+                  className="w-full justify-start gap-2 cursor-pointer"
                   onClick={() => navigate("/denial-rules")}
                   data-testid="action-denial-rules"
                 >
@@ -412,7 +411,7 @@ export default function AIDenialAssistant() {
                 </Button>
                 <Button
                   variant="outline"
-                  className="w-full justify-start gap-2"
+                  className="w-full justify-start gap-2 cursor-pointer"
                   onClick={() => navigate("/carc-rarc")}
                   data-testid="action-carc-rarc"
                 >
@@ -422,7 +421,7 @@ export default function AIDenialAssistant() {
                 </Button>
                 <Button
                   variant="outline"
-                  className="w-full justify-start gap-2"
+                  className="w-full justify-start gap-2 cursor-pointer"
                   onClick={() => {
                     toast({
                       title: "Export Started",

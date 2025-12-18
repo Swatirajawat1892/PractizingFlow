@@ -61,8 +61,8 @@ function mapUserRecord(user: PZ_User & { PZ_UserRole?: { PZ_Role?: { RoleName: s
     primaryRole && typeof primaryRole === "string" && primaryRole.trim() !== ""
       ? primaryRole.trim()
       : user.IsAdmin
-      ? "Admin"
-      : "Viewer";
+        ? "Admin"
+        : "Viewer";
 
   return {
     id: String(user.Id),
@@ -224,8 +224,8 @@ function mapFullUser(
     primaryRole && typeof primaryRole === "string" && primaryRole.trim() !== ""
       ? primaryRole.trim()
       : user.IsAdmin
-      ? "Admin"
-      : "Viewer";
+        ? "Admin"
+        : "Viewer";
 
   return {
     id: String(user.Id),
@@ -1149,27 +1149,565 @@ function buildDenialsBaseWhere(query: any) {
   return where;
 }
 
+// --- AI Denial Assistant (MSSQL/Prisma) helpers ---
+
+type TopDenialReason = { carcCode: string; description: string; count: number };
+
+type RecoveryPotential = {
+  totalDenials: number;
+  totalAmount: number;
+  highPriorityAmount: number;
+  appealableAmount: number;
+};
+
+type ProviderDenialStats = {
+  providerName: string;
+  denialCount: number;
+  totalAmount: number;
+};
+
+type CptDenialStats = {
+  cptCode: string;
+  description?: string;
+  denialCount: number;
+  totalAmount: number;
+};
+
+type PayerDenialStats = {
+  payerName: string;
+  denialCount: number;
+  denialRate: number;
+  totalAmount: number;
+  claimCount: number;
+};
+
+type FacilityDenialStats = {
+  facilityName: string;
+  denialCount: number;
+  totalAmount: number;
+};
+
+type AgingBucketStats = {
+  agingBucket: string;
+  denialCount: number;
+  totalAmount: number;
+};
+
+type RarcDenialStats = {
+  rarcCode: string;
+  description: string;
+  denialCount: number;
+  totalAmount: number;
+};
+
+type DenialTrendStats = {
+  month: string;
+  denialCount: number;
+  totalAmount: number;
+  claimCount: number;
+};
+
+type DenialSample = {
+  cptCode: string;
+  carcCode: string;
+  rarcCode: string;
+  payer: string;
+  amount: string;
+  aging: string;
+};
+
+type DenialAnalytics = {
+  summary: {
+    totalDenials: number;
+    totalAmount: number;
+    avgDenialAmount: number;
+    highPriorityAmount: number;
+    appealableAmount: number;
+  };
+  byProvider: ProviderDenialStats[];
+  byCptCode: CptDenialStats[];
+  byPayer: PayerDenialStats[];
+  byFacility: FacilityDenialStats[];
+  byAgingBucket: AgingBucketStats[];
+  byRarcCode: RarcDenialStats[];
+  byCarcCode: TopDenialReason[];
+  trends: DenialTrendStats[];
+};
+
+function safeTrim(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function safeMoney(value: unknown): number {
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+async function getTopDenialReasons(limit: number = 10): Promise<TopDenialReason[]> {
+  const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 10;
+
+  // Grouping by both code + description because the source table may store descriptions
+  // that vary across rows. We'll de-duplicate by carcCode in memory.
+  const rows = await prisma.chargesReportData.groupBy({
+    by: ["ReasonCode1", "ReasonCodeDescription"],
+    where: {
+      Denial: "Yes",
+      ReasonCode1: { not: null, notIn: [""] },
+    },
+    _count: { Id: true },
+    orderBy: { _count: { Id: "desc" } },
+    take: Math.max(safeLimit * 3, safeLimit),
+  });
+
+  const byCode = new Map<string, TopDenialReason>();
+  for (const r of rows) {
+    const carcCode = safeTrim(r.ReasonCode1);
+    if (!carcCode) continue;
+    const count = r._count?.Id ?? 0;
+    const description = safeTrim(r.ReasonCodeDescription);
+
+    const existing = byCode.get(carcCode);
+    if (!existing || count > existing.count) {
+      byCode.set(carcCode, {
+        carcCode,
+        description,
+        count,
+      });
+    } else if (existing.description.trim() === "" && description.trim() !== "") {
+      existing.description = description;
+    }
+  }
+
+  return Array.from(byCode.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, safeLimit);
+}
+
+async function getRecoveryPotential(): Promise<RecoveryPotential> {
+  const highPriorityMatchers = ["61", "91", "120"];
+
+  const highPriorityOr: any[] = [{ ReviewNeeded: true }];
+  for (const m of highPriorityMatchers) {
+    highPriorityOr.push({ AgingText: { contains: m } });
+    highPriorityOr.push({ Aging: { contains: m } });
+  }
+
+  const [totalAgg, appealAgg, highAgg] = await prisma.$transaction([
+    prisma.chargesReportData.aggregate({
+      where: { Denial: "Yes" },
+      _sum: { DenialAmount: true },
+      _count: { _all: true },
+    }),
+    prisma.chargesReportData.aggregate({
+      where: {
+        Denial: "Yes",
+        ReasonCode1: { not: null, notIn: [""] },
+      },
+      _sum: { DenialAmount: true },
+    }),
+    prisma.chargesReportData.aggregate({
+      where: {
+        Denial: "Yes",
+        OR: highPriorityOr,
+      },
+      _sum: { DenialAmount: true },
+    }),
+  ]);
+
+  const totalDenials = totalAgg._count._all ?? 0;
+  const totalAmount = safeMoney(totalAgg._sum.DenialAmount);
+  const appealableAmount = safeMoney(appealAgg._sum.DenialAmount);
+  const highPriorityAmount = safeMoney(highAgg._sum.DenialAmount);
+
+  return {
+    totalDenials,
+    totalAmount,
+    highPriorityAmount,
+    appealableAmount,
+  };
+}
+
+async function getDenialsByProvider(limit: number = 10): Promise<ProviderDenialStats[]> {
+  const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 10;
+
+  const rows = await prisma.chargesReportData.groupBy({
+    by: ["PerforingProviderName"],
+    where: {
+      Denial: "Yes",
+      PerforingProviderName: { not: null, notIn: [""] },
+    },
+    _count: { Id: true },
+    _sum: { DenialAmount: true },
+    orderBy: { _count: { Id: "desc" } },
+    take: safeLimit,
+  });
+
+  return rows.map((r) => ({
+    providerName: safeTrim(r.PerforingProviderName),
+    denialCount: r._count?.Id ?? 0,
+    totalAmount: safeMoney(r._sum?.DenialAmount),
+  }));
+}
+
+async function getDenialsByCptCode(limit: number = 10): Promise<CptDenialStats[]> {
+  const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 10;
+
+  // Group by both CPT and description then de-dupe by CPT in memory.
+  const rows = await prisma.chargesReportData.groupBy({
+    by: ["CptCode", "Description"],
+    where: {
+      Denial: "Yes",
+      CptCode: { not: null, notIn: [""] },
+    },
+    _count: { Id: true },
+    _sum: { DenialAmount: true },
+    orderBy: { _sum: { DenialAmount: "desc" } },
+    take: Math.max(safeLimit * 3, safeLimit),
+  });
+
+  const byCpt = new Map<string, CptDenialStats>();
+  for (const r of rows) {
+    const cptCode = safeTrim(r.CptCode);
+    if (!cptCode) continue;
+    const denialCount = r._count?.Id ?? 0;
+    const totalAmount = safeMoney(r._sum?.DenialAmount);
+    const description = safeTrim(r.Description);
+
+    const existing = byCpt.get(cptCode);
+    if (!existing) {
+      byCpt.set(cptCode, { cptCode, description: description || undefined, denialCount, totalAmount });
+      continue;
+    }
+
+    existing.denialCount += denialCount;
+    existing.totalAmount += totalAmount;
+    if ((!existing.description || existing.description.trim() === "") && description.trim() !== "") {
+      existing.description = description;
+    }
+  }
+
+  return Array.from(byCpt.values())
+    .sort((a, b) => b.totalAmount - a.totalAmount)
+    .slice(0, safeLimit);
+}
+
+async function getDenialsByPayer(limit: number = 10): Promise<PayerDenialStats[]> {
+  const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 10;
+
+  const denied = await prisma.chargesReportData.groupBy({
+    by: ["InsuranceCompanyName"],
+    where: {
+      Denial: "Yes",
+      InsuranceCompanyName: { not: null, notIn: [""] },
+    },
+    _count: { Id: true },
+    _sum: { DenialAmount: true },
+    orderBy: { _count: { Id: "desc" } },
+    take: safeLimit,
+  });
+
+  const payerNames = denied
+    .map((r) => safeTrim(r.InsuranceCompanyName))
+    .filter((p) => p !== "");
+
+  const claims =
+    payerNames.length === 0
+      ? []
+      : await prisma.chargesReportData.groupBy({
+        by: ["InsuranceCompanyName"],
+        where: {
+          InsuranceCompanyName: { in: payerNames },
+        },
+        _count: { Id: true },
+      });
+
+  const claimCountByPayer = new Map<string, number>();
+  for (const c of claims) {
+    const payer = safeTrim(c.InsuranceCompanyName);
+    if (!payer) continue;
+    claimCountByPayer.set(payer, c._count?.Id ?? 0);
+  }
+
+  return denied.map((r) => {
+    const payerName = safeTrim(r.InsuranceCompanyName);
+    const denialCount = r._count?.Id ?? 0;
+    const claimCount = claimCountByPayer.get(payerName) ?? 0;
+    const denialRate =
+      claimCount > 0 ? Number(((denialCount / claimCount) * 100).toFixed(1)) : 0;
+
+    return {
+      payerName,
+      denialCount,
+      denialRate,
+      totalAmount: safeMoney(r._sum?.DenialAmount),
+      claimCount,
+    };
+  });
+}
+
+async function getDenialsByFacility(limit: number = 10): Promise<FacilityDenialStats[]> {
+  const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 10;
+
+  const rows = await prisma.chargesReportData.groupBy({
+    by: ["PerformingFacilityName"],
+    where: {
+      Denial: "Yes",
+      PerformingFacilityName: { not: null, notIn: [""] },
+    },
+    _count: { Id: true },
+    _sum: { DenialAmount: true },
+    orderBy: { _count: { Id: "desc" } },
+    take: safeLimit,
+  });
+
+  return rows.map((r) => ({
+    facilityName: safeTrim(r.PerformingFacilityName),
+    denialCount: r._count?.Id ?? 0,
+    totalAmount: safeMoney(r._sum?.DenialAmount),
+  }));
+}
+
+async function getDenialsByAgingBucket(): Promise<AgingBucketStats[]> {
+  const textRows = await prisma.chargesReportData.groupBy({
+    by: ["AgingText"],
+    where: { Denial: "Yes", AgingText: { not: null, notIn: [""] } },
+    _count: { Id: true },
+    _sum: { DenialAmount: true },
+  });
+
+  const legacyRows = await prisma.chargesReportData.groupBy({
+    by: ["Aging"],
+    where: {
+      Denial: "Yes",
+      OR: [{ AgingText: null }, { AgingText: "" }],
+      Aging: { not: null, notIn: [""] },
+    },
+    _count: { Id: true },
+    _sum: { DenialAmount: true },
+  });
+
+  const byBucket = new Map<string, AgingBucketStats>();
+
+  for (const r of textRows) {
+    const agingBucket = safeTrim(r.AgingText);
+    if (!agingBucket) continue;
+    byBucket.set(agingBucket, {
+      agingBucket,
+      denialCount: r._count?.Id ?? 0,
+      totalAmount: safeMoney(r._sum?.DenialAmount),
+    });
+  }
+
+  for (const r of legacyRows) {
+    const agingBucket = safeTrim(r.Aging);
+    if (!agingBucket) continue;
+    const existing = byBucket.get(agingBucket);
+    if (!existing) {
+      byBucket.set(agingBucket, {
+        agingBucket,
+        denialCount: r._count?.Id ?? 0,
+        totalAmount: safeMoney(r._sum?.DenialAmount),
+      });
+    } else {
+      existing.denialCount += r._count?.Id ?? 0;
+      existing.totalAmount += safeMoney(r._sum?.DenialAmount);
+    }
+  }
+
+  return Array.from(byBucket.values()).sort((a, b) => b.denialCount - a.denialCount);
+}
+
+async function getDenialsByRarcCode(limit: number = 10): Promise<RarcDenialStats[]> {
+  const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 10;
+
+  const rows = await prisma.chargesReportData.groupBy({
+    by: ["RemarkCode1", "Remark1Desc"],
+    where: { Denial: "Yes", RemarkCode1: { not: null, notIn: [""] } },
+    _count: { Id: true },
+    _sum: { DenialAmount: true },
+    orderBy: { _count: { Id: "desc" } },
+    take: Math.max(safeLimit * 3, safeLimit),
+  });
+
+  const byCode = new Map<string, RarcDenialStats>();
+  for (const r of rows) {
+    const rarcCode = safeTrim(r.RemarkCode1);
+    if (!rarcCode) continue;
+
+    const denialCount = r._count?.Id ?? 0;
+    const totalAmount = safeMoney(r._sum?.DenialAmount);
+    const description = safeTrim(r.Remark1Desc);
+
+    const existing = byCode.get(rarcCode);
+    if (!existing) {
+      byCode.set(rarcCode, {
+        rarcCode,
+        description,
+        denialCount,
+        totalAmount,
+      });
+      continue;
+    }
+
+    existing.denialCount += denialCount;
+    existing.totalAmount += totalAmount;
+    if (existing.description.trim() === "" && description.trim() !== "") {
+      existing.description = description;
+    }
+  }
+
+  return Array.from(byCode.values())
+    .sort((a, b) => b.denialCount - a.denialCount)
+    .slice(0, safeLimit);
+}
+
+async function getDenialTrends(months: number = 6): Promise<DenialTrendStats[]> {
+  const safeMonths =
+    Number.isFinite(months) && months > 0 ? Math.floor(months) : 6;
+
+  const rows = await prisma.$queryRaw<
+    Array<{
+      MonthStart: Date;
+      denialCount: number;
+      totalAmount: number;
+      claimCount: number;
+    }>
+  >`
+    WITH Base AS (
+      SELECT
+        DATEFROMPARTS(
+          YEAR(COALESCE([ChargePostDate], [CreatedDate])),
+          MONTH(COALESCE([ChargePostDate], [CreatedDate])),
+          1
+        ) AS MonthStart,
+        CASE WHEN [Denial] = 'Yes' THEN 1 ELSE 0 END AS IsDenial,
+        ISNULL([DenialAmount], 0) AS DenialAmount
+      FROM [ChargesReportData]
+      WHERE COALESCE([ChargePostDate], [CreatedDate]) IS NOT NULL
+    )
+    SELECT TOP (${safeMonths})
+      MonthStart,
+      SUM(IsDenial) AS denialCount,
+      SUM(CASE WHEN IsDenial = 1 THEN DenialAmount ELSE 0 END) AS totalAmount,
+      COUNT(1) AS claimCount
+    FROM Base
+    GROUP BY MonthStart
+    ORDER BY MonthStart DESC;
+  `;
+
+  return rows.map((r) => ({
+    month:
+      r.MonthStart instanceof Date
+        ? r.MonthStart.toLocaleString("en-US", { month: "short", year: "numeric" })
+        : String(r.MonthStart),
+    denialCount: Number(r.denialCount ?? 0),
+    totalAmount: safeMoney(r.totalAmount),
+    claimCount: Number(r.claimCount ?? 0),
+  }));
+}
+
+async function getDenialSamples(limit: number = 10): Promise<DenialSample[]> {
+  const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 10;
+
+  const rows = await prisma.chargesReportData.findMany({
+    where: { Denial: "Yes" },
+    select: {
+      CptCode: true,
+      ReasonCode1: true,
+      RemarkCode1: true,
+      InsuranceCompanyName: true,
+      DenialAmount: true,
+      AgingText: true,
+      Aging: true,
+      ChargePostDate: true,
+      CreatedDate: true,
+    },
+    orderBy: [{ ChargePostDate: "desc" }, { CreatedDate: "desc" }],
+    take: safeLimit,
+  });
+
+  return rows.map((s) => ({
+    cptCode: safeTrim(s.CptCode) || "Unknown",
+    carcCode: safeTrim(s.ReasonCode1) || "None",
+    rarcCode: safeTrim(s.RemarkCode1) || "None",
+    payer: safeTrim(s.InsuranceCompanyName) || "Unknown",
+    amount: String(safeMoney(s.DenialAmount).toFixed(2)),
+    aging: safeTrim(s.AgingText) || safeTrim(s.Aging) || "Unknown",
+  }));
+}
+
+/**
+ * Get comprehensive denial analytics for AI Assistant context
+ * Aggregates all analytics methods into a single response
+ * Used by the denial-chat endpoint to provide LLM with data context (no PHI)
+ */
+async function getComprehensiveAnalytics(): Promise<DenialAnalytics> {
+  const [
+    recoveryPotential,
+    byProvider,
+    byCptCode,
+    byPayer,
+    byFacility,
+    byAgingBucket,
+    byRarcCode,
+    byCarcCode,
+    trends,
+  ] = await Promise.all([
+    getRecoveryPotential(),
+    getDenialsByProvider(10),
+    getDenialsByCptCode(10),
+    getDenialsByPayer(10),
+    getDenialsByFacility(10),
+    getDenialsByAgingBucket(),
+    getDenialsByRarcCode(10),
+    getTopDenialReasons(10),
+    getDenialTrends(6),
+  ]);
+
+  const totalDenials = recoveryPotential.totalDenials;
+  const totalAmount = recoveryPotential.totalAmount;
+
+  return {
+    summary: {
+      totalDenials,
+      totalAmount,
+      avgDenialAmount:
+        totalDenials > 0 ? Math.round((totalAmount / totalDenials) * 100) / 100 : 0,
+      highPriorityAmount: recoveryPotential.highPriorityAmount,
+      appealableAmount: recoveryPotential.appealableAmount,
+    },
+    byProvider,
+    byCptCode,
+    byPayer,
+    byFacility,
+    byAgingBucket,
+    byRarcCode,
+    byCarcCode,
+    trends,
+  };
+}
+
 // --- Simple in-memory caches for reference data to avoid repeated heavy queries ---
 
 let payersCache:
   | {
-      data: string[];
-      expiresAt: number;
-    }
+    data: string[];
+    expiresAt: number;
+  }
   | null = null;
 
 let carcCache:
   | {
-      data: { carcCode: string; description: string }[];
-      expiresAt: number;
-    }
+    data: { carcCode: string; description: string }[];
+    expiresAt: number;
+  }
   | null = null;
 
 let rarcCache:
   | {
-      data: { rarcCode: string; description: string }[];
-      expiresAt: number;
-    }
+    data: { rarcCode: string; description: string }[];
+    expiresAt: number;
+  }
   | null = null;
 
 // In-memory overrides for CARC+RARC combinations (e.g., manual isDenial toggles)
@@ -1298,12 +1836,12 @@ async function getCarcRarcLinksWithActions(): Promise<
     const groupCode = carcCode.startsWith("CO")
       ? "CO"
       : carcCode.startsWith("PR")
-      ? "PR"
-      : carcCode.startsWith("OA")
-      ? "OA"
-      : carcCode.startsWith("PI")
-      ? "PI"
-      : "Other";
+        ? "PR"
+        : carcCode.startsWith("OA")
+          ? "OA"
+          : carcCode.startsWith("PI")
+            ? "PI"
+            : "Other";
 
     let isDenial = groupCode !== "PR";
 
@@ -1925,11 +2463,10 @@ app.post("/api/carc", async (req, res) => {
         VALUES (
           ${groupCode},
           ${codePart},
-          ${
-            typeof sourceVersion === "string" && sourceVersion.trim() !== ""
-              ? sourceVersion.trim().slice(0, 12)
-              : "CUSTOM"
-          },
+          ${typeof sourceVersion === "string" && sourceVersion.trim() !== ""
+          ? sourceVersion.trim().slice(0, 12)
+          : "CUSTOM"
+        },
           ${""},
           ${""},
           ${desc},
@@ -2282,12 +2819,12 @@ app.get("/api/carc-rarc-links/with-actions", async (req, res) => {
         const gc = code.startsWith("CO")
           ? "CO"
           : code.startsWith("PR")
-          ? "PR"
-          : code.startsWith("OA")
-          ? "OA"
-          : code.startsWith("PI")
-          ? "PI"
-          : "Other";
+            ? "PR"
+            : code.startsWith("OA")
+              ? "OA"
+              : code.startsWith("PI")
+                ? "PI"
+                : "Other";
         return gc === group;
       });
     }
@@ -2453,10 +2990,10 @@ app.get("/api/denial-rules", async (req, res) => {
 
   if (q) {
     where.OR = [
-      { CarcCode: { contains: q, mode: "insensitive" } },
-      { RarcCode: { contains: q, mode: "insensitive" } },
-      { Category: { contains: q, mode: "insensitive" } },
-      { Notes: { contains: q, mode: "insensitive" } },
+      { CarcCode: { contains: q } },
+      { RarcCode: { contains: q } },
+      { Category: { contains: q } },
+      { Notes: { contains: q } },
     ];
   }
 
@@ -2811,10 +3348,10 @@ app.get("/api/denials/summary", async (req, res) => {
       topDenialReason:
         topCode !== null
           ? {
-              code: topCode,
-              description: topDescription,
-              count: topCount,
-            }
+            code: topCode,
+            description: topDescription,
+            count: topCount,
+          }
           : null,
       pendingReview: pendingReviewAgg._count._all ?? 0,
     });
@@ -2897,6 +3434,266 @@ app.get("/api/denials/search", async (req, res) => {
   } catch (err) {
     console.error("Error in /api/denials/search:", err);
     return res.status(500).json({ message: "Failed to load denials" });
+  }
+});
+
+// --- AI Denial Assistant API ---
+
+app.get("/api/ai/denial-insights", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  try {
+    const [topReasons, recoveryPotential] = await Promise.all([
+      getTopDenialReasons(5),
+      getRecoveryPotential(),
+    ]);
+
+    return res.json({
+      topReasons,
+      ...recoveryPotential,
+    });
+  } catch (error) {
+    console.error("Error fetching denial insights:", error);
+    return res.status(500).json({ message: "Failed to fetch denial insights" });
+  }
+});
+
+app.post("/api/ai/denial-chat", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  try {
+    const { question, messages = [] } = req.body ?? {};
+
+    if (!question || typeof question !== "string" || question.trim() === "") {
+      return res.status(400).json({ message: "Question is required" });
+    }
+
+    const apiKey = process.env.LLM_API_KEY;
+
+    if (!apiKey || apiKey.trim() === "") {
+      return res.status(400).json({
+        message:
+          "LLM is not configured. Please set LLM_API_KEY in the server environment.",
+      });
+    }
+
+    const startTime = Date.now();
+
+    // Gather comprehensive denial analytics (no PHI)
+    const [analytics, samples] = await Promise.all([
+      getComprehensiveAnalytics(),
+      getDenialSamples(15),
+    ]);
+
+    // Build comprehensive context summary for LLM
+    const contextSummary = `
+DENIAL DATA SUMMARY:
+- Total Active Denials: ${analytics.summary.totalDenials}
+- Total Denial Amount: $${Number(analytics.summary.totalAmount).toFixed(2)}
+- Average Denial Amount: $${Number(analytics.summary.avgDenialAmount).toFixed(2)}
+- High Priority Amount (aging 61+ days or review needed): $${Number(analytics.summary.highPriorityAmount).toFixed(2)}
+- Appealable Amount (denials with reason codes): $${Number(analytics.summary.appealableAmount).toFixed(2)}
+
+TOP 10 PROVIDERS WITH MOST DENIALS:
+${analytics.byProvider.length > 0
+        ? analytics.byProvider
+          .map(
+            (p, i) =>
+              `${i + 1}. ${p.providerName}: ${p.denialCount} denials, $${Number(p.totalAmount).toFixed(2)} total`,
+          )
+          .join("\n")
+        : "No provider denial data available."
+      }
+
+TOP 10 MOST DENIED CPT CODES (by amount):
+${analytics.byCptCode.length > 0
+        ? analytics.byCptCode
+          .map(
+            (c, i) =>
+              `${i + 1}. ${c.cptCode}${c.description ? ` - ${c.description}` : ""}: ${c.denialCount} denials, $${Number(c.totalAmount).toFixed(2)}`,
+          )
+          .join("\n")
+        : "No CPT denial data available."
+      }
+
+TOP 10 PAYERS BY DENIAL COUNT:
+${analytics.byPayer.length > 0
+        ? analytics.byPayer
+          .map(
+            (p, i) =>
+              `${i + 1}. ${p.payerName}: ${p.denialCount} denials (${p.denialRate}% rate), $${Number(p.totalAmount).toFixed(2)} total, ${p.claimCount} total claims`,
+          )
+          .join("\n")
+        : "No payer denial data available."
+      }
+
+TOP 10 FACILITIES WITH MOST DENIALS:
+${analytics.byFacility.length > 0
+        ? analytics.byFacility
+          .map(
+            (f, i) =>
+              `${i + 1}. ${f.facilityName}: ${f.denialCount} denials, $${Number(f.totalAmount).toFixed(2)} total`,
+          )
+          .join("\n")
+        : "No facility denial data available."
+      }
+
+DENIALS BY AGING BUCKET:
+${analytics.byAgingBucket.length > 0
+        ? analytics.byAgingBucket
+          .map(
+            (a) =>
+              `- ${a.agingBucket}: ${a.denialCount} denials, $${Number(a.totalAmount).toFixed(2)}`,
+          )
+          .join("\n")
+        : "No aging-bucket denial data available."
+      }
+
+TOP 10 DENIAL REASONS (CARC CODES):
+${analytics.byCarcCode.length > 0
+        ? analytics.byCarcCode
+          .map(
+            (r, i) =>
+              `${i + 1}. ${r.carcCode}: ${r.description} (${r.count} denials)`,
+          )
+          .join("\n")
+        : "No CARC denial data available."
+      }
+
+TOP 10 REMARK CODES (RARC CODES):
+${analytics.byRarcCode.length > 0
+        ? analytics.byRarcCode
+          .map(
+            (r, i) =>
+              `${i + 1}. ${r.rarcCode}: ${r.description} (${r.denialCount} denials, $${Number(r.totalAmount).toFixed(2)})`,
+          )
+          .join("\n")
+        : "No RARC denial data available."
+      }
+
+MONTHLY DENIAL TRENDS (last 6 months):
+${analytics.trends.length > 0
+        ? analytics.trends
+          .map(
+            (t) =>
+              `- ${t.month}: ${t.denialCount} denials ($${Number(t.totalAmount).toFixed(2)}), ${t.claimCount} total claims, ${t.claimCount > 0 ? ((t.denialCount / t.claimCount) * 100).toFixed(1) : 0}% rate`,
+          )
+          .join("\n")
+        : "No denial trend data available."
+      }
+
+RECENT DENIAL SAMPLES (NO PHI):
+${samples.length > 0
+        ? samples
+          .map(
+            (s) =>
+              `- CPT: ${s.cptCode}, CARC: ${s.carcCode}, RARC: ${s.rarcCode}, Payer: ${s.payer}, Amount: $${s.amount}, Aging: ${s.aging}`,
+          )
+          .join("\n")
+        : "No denial samples available."
+      }
+`;
+
+    const systemPrompt = `You are an AI Denial Management Assistant for a healthcare revenue cycle team. You have access to comprehensive denial analytics data and can answer specific questions about:
+
+CAPABILITIES:
+1. Provider Analysis - Which providers have the most denials, highest denial amounts
+2. CPT Code Analysis - Which procedures are most frequently denied, highest denied amounts by CPT
+3. Payer Analysis - Which payers have the highest denial rates, denial counts, and amounts
+4. Facility Analysis - Which facilities have the most denials
+5. Aging Analysis - Denial distribution by aging buckets (0-30, 31-60, 61-90, 91-120, 120+ days)
+6. CARC/RARC Analysis - Top denial reason codes and remark codes with descriptions
+7. Trend Analysis - Monthly denial trends, denial rates over time
+8. Recovery Opportunities - High priority denials, appealable amounts
+9. General Questions - Explain CARC/RARC codes, appeal strategies, denial management best practices
+
+GUIDELINES:
+- You have real denial data - use it to give specific, accurate answers
+- Never mention or ask for patient personal information (names, DOB, SSN, addresses)
+- Focus on providers, facilities, billing codes, payers, amounts, and procedures
+- When asked "who" or "which", reference the specific data provided
+- Provide actionable recommendations based on the data
+- Be concise but thorough in explanations
+- If asked about something not in the data, acknowledge the limitation
+
+${contextSummary}`;
+
+    const conversationHistory = Array.isArray(messages)
+      ? messages
+        .filter((m: any) => m && typeof m === "object")
+        .map((m: any) => ({
+          role: m.role,
+          content: m.content,
+        }))
+        .filter(
+          (m: any) =>
+            (m.role === "user" || m.role === "assistant") &&
+            typeof m.content === "string" &&
+            m.content.trim() !== "",
+        )
+        .slice(-10)
+      : [];
+
+    const OPENAI_MODEL = "gpt-4o-mini";
+    const OPENAI_TEMPERATURE = 0.7;
+    const OPENAI_MAX_TOKENS = 1000;
+
+    const response = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: OPENAI_MODEL,
+        messages: [
+          { role: "system", content: systemPrompt },
+          ...conversationHistory,
+          { role: "user", content: question.trim() },
+        ],
+        temperature: OPENAI_TEMPERATURE,
+        max_tokens: OPENAI_MAX_TOKENS,
+      }),
+    });
+
+    if (!response.ok) {
+      let details = "";
+      try {
+        const errorData = await response.json();
+        details =
+          errorData?.error?.message ||
+          errorData?.message ||
+          JSON.stringify(errorData);
+      } catch {
+        // ignore parse errors
+      }
+      throw new Error(`OpenAI API error: ${details || response.statusText}`);
+    }
+
+    const data = await response.json();
+    const answer = data?.choices?.[0]?.message?.content ?? "";
+    const tokenUsage = data?.usage?.total_tokens ?? 0;
+
+    const responseTimeMs = Date.now() - startTime;
+
+    return res.json({
+      answer,
+      model: OPENAI_MODEL,
+      provider: "openai",
+      responseTimeMs,
+      tokenUsage,
+      context: {
+        totalDenials: analytics.summary.totalDenials,
+        totalAmount: analytics.summary.totalAmount,
+      },
+    });
+  } catch (error: any) {
+    console.error("Error in AI denial chat:", error);
+    return res
+      .status(500)
+      .json({ message: error?.message || "Failed to process chat request" });
   }
 });
 
