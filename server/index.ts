@@ -3439,6 +3439,260 @@ app.get("/api/denials/search", async (req, res) => {
 
 // --- AI Denial Assistant API ---
 
+// --- LLM Settings API (stored in SQL Server dbo.LlmSettings) ---
+
+type LlmSettings = {
+  provider: string;
+  model: string;
+  temperature: number;
+  maxTokens: number;
+  systemPrompt: string | null;
+};
+
+async function ensureLlmSettingsTableExists(): Promise<void> {
+  // Idempotent: local dev shouldn't require manual SQL.
+  // SQL Server doesn't support CREATE TABLE IF NOT EXISTS.
+  await prisma.$executeRawUnsafe(`
+-- Prefer PascalCase table name (no underscores): dbo.LlmSettings
+-- Backward compatibility: if an older dbo.llm_settings exists, rename it.
+IF OBJECT_ID(N'[dbo].[LlmSettings]', N'U') IS NULL AND OBJECT_ID(N'[dbo].[llm_settings]', N'U') IS NOT NULL
+BEGIN
+  BEGIN TRY
+    EXEC sp_rename N'dbo.llm_settings', N'LlmSettings';
+  END TRY BEGIN CATCH END CATCH;
+END
+
+IF OBJECT_ID(N'[dbo].[LlmSettings]', N'U') IS NULL
+BEGIN
+  CREATE TABLE [dbo].[LlmSettings] (
+    [Id] INT IDENTITY(1,1) NOT NULL CONSTRAINT [PK_LlmSettings] PRIMARY KEY,
+    [Provider] VARCHAR(50) NOT NULL CONSTRAINT [DF_llm_settings_Provider] DEFAULT ('openai'),
+    [Model] VARCHAR(100) NOT NULL CONSTRAINT [DF_llm_settings_Model] DEFAULT ('gpt-4o-mini'),
+    [Temperature] DECIMAL(3,2) NULL CONSTRAINT [DF_llm_settings_Temperature] DEFAULT (0.70),
+    [MaxTokens] INT NULL CONSTRAINT [DF_llm_settings_MaxTokens] DEFAULT (1000),
+    [SystemPrompt] NVARCHAR(MAX) NULL,
+    [IsActive] BIT NOT NULL CONSTRAINT [DF_llm_settings_IsActive] DEFAULT (1),
+    [UpdatedAt] DATETIME2 NULL CONSTRAINT [DF_llm_settings_UpdatedAt] DEFAULT (SYSUTCDATETIME()),
+    [UpdatedBy] VARCHAR(100) NULL
+  );
+END
+ELSE
+BEGIN
+  -- Backward-compat migration: earlier versions used snake_case column names.
+  -- Keep this block safe (ignore errors) so environments without rename permissions don't break.
+  BEGIN TRY
+    IF COL_LENGTH(N'dbo.LlmSettings', N'id') IS NOT NULL AND COL_LENGTH(N'dbo.LlmSettings', N'Id') IS NULL
+      EXEC sp_rename N'dbo.LlmSettings.id', N'Id', N'COLUMN';
+  END TRY BEGIN CATCH END CATCH;
+
+  BEGIN TRY
+    IF COL_LENGTH(N'dbo.LlmSettings', N'provider') IS NOT NULL AND COL_LENGTH(N'dbo.LlmSettings', N'Provider') IS NULL
+      EXEC sp_rename N'dbo.LlmSettings.provider', N'Provider', N'COLUMN';
+  END TRY BEGIN CATCH END CATCH;
+
+  BEGIN TRY
+    IF COL_LENGTH(N'dbo.LlmSettings', N'model') IS NOT NULL AND COL_LENGTH(N'dbo.LlmSettings', N'Model') IS NULL
+      EXEC sp_rename N'dbo.LlmSettings.model', N'Model', N'COLUMN';
+  END TRY BEGIN CATCH END CATCH;
+
+  BEGIN TRY
+    IF COL_LENGTH(N'dbo.LlmSettings', N'temperature') IS NOT NULL AND COL_LENGTH(N'dbo.LlmSettings', N'Temperature') IS NULL
+      EXEC sp_rename N'dbo.LlmSettings.temperature', N'Temperature', N'COLUMN';
+  END TRY BEGIN CATCH END CATCH;
+
+  BEGIN TRY
+    IF COL_LENGTH(N'dbo.LlmSettings', N'max_tokens') IS NOT NULL AND COL_LENGTH(N'dbo.LlmSettings', N'MaxTokens') IS NULL
+      EXEC sp_rename N'dbo.LlmSettings.max_tokens', N'MaxTokens', N'COLUMN';
+  END TRY BEGIN CATCH END CATCH;
+
+  BEGIN TRY
+    IF COL_LENGTH(N'dbo.LlmSettings', N'system_prompt') IS NOT NULL AND COL_LENGTH(N'dbo.LlmSettings', N'SystemPrompt') IS NULL
+      EXEC sp_rename N'dbo.LlmSettings.system_prompt', N'SystemPrompt', N'COLUMN';
+  END TRY BEGIN CATCH END CATCH;
+
+  BEGIN TRY
+    IF COL_LENGTH(N'dbo.LlmSettings', N'is_active') IS NOT NULL AND COL_LENGTH(N'dbo.LlmSettings', N'IsActive') IS NULL
+      EXEC sp_rename N'dbo.LlmSettings.is_active', N'IsActive', N'COLUMN';
+  END TRY BEGIN CATCH END CATCH;
+
+  BEGIN TRY
+    IF COL_LENGTH(N'dbo.LlmSettings', N'updated_at') IS NOT NULL AND COL_LENGTH(N'dbo.LlmSettings', N'UpdatedAt') IS NULL
+      EXEC sp_rename N'dbo.LlmSettings.updated_at', N'UpdatedAt', N'COLUMN';
+  END TRY BEGIN CATCH END CATCH;
+
+  BEGIN TRY
+    IF COL_LENGTH(N'dbo.LlmSettings', N'updated_by') IS NOT NULL AND COL_LENGTH(N'dbo.LlmSettings', N'UpdatedBy') IS NULL
+      EXEC sp_rename N'dbo.LlmSettings.updated_by', N'UpdatedBy', N'COLUMN';
+  END TRY BEGIN CATCH END CATCH;
+END
+`);
+}
+
+function toFiniteNumber(value: unknown, fallback: number): number {
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+async function getActiveLlmSettings(): Promise<LlmSettings> {
+  await ensureLlmSettingsTableExists();
+
+  const rows = await prisma.$queryRaw<any[]>`
+    SELECT TOP 1
+      [Provider] as provider,
+      [Model] as model,
+      [Temperature] as temperature,
+      [MaxTokens] as maxTokens,
+      [SystemPrompt] as systemPrompt
+    FROM [dbo].[LlmSettings]
+    WHERE [IsActive] = 1
+    ORDER BY [Id] DESC
+  `;
+
+  const row = rows?.[0];
+  return {
+    provider: typeof row?.provider === "string" && row.provider.trim() ? row.provider.trim() : "openai",
+    model: typeof row?.model === "string" && row.model.trim() ? row.model.trim() : "gpt-4o-mini",
+    temperature: toFiniteNumber(row?.temperature, 0.7),
+    maxTokens: Math.max(100, Math.min(4000, Math.trunc(toFiniteNumber(row?.maxTokens, 1000)))),
+    systemPrompt: typeof row?.systemPrompt === "string" ? row.systemPrompt : null,
+  };
+}
+
+function normalizeLlmSettingsInput(body: any): LlmSettings {
+  const provider = typeof body?.provider === "string" ? body.provider.trim().toLowerCase() : "openai";
+  const model = typeof body?.model === "string" ? body.model.trim() : "gpt-4o-mini";
+  const temperature = toFiniteNumber(body?.temperature, 0.7);
+  const maxTokens = Math.max(100, Math.min(4000, Math.trunc(toFiniteNumber(body?.maxTokens, 1000))));
+  const systemPrompt =
+    typeof body?.systemPrompt === "string" && body.systemPrompt.trim() !== ""
+      ? body.systemPrompt
+      : null;
+
+  if (!["openai", "anthropic", "google"].includes(provider)) {
+    throw new Error("Unsupported provider");
+  }
+  if (!model) {
+    throw new Error("Model is required");
+  }
+  if (temperature < 0 || temperature > 1) {
+    throw new Error("Temperature must be between 0 and 1");
+  }
+
+  return { provider, model, temperature, maxTokens, systemPrompt };
+}
+
+app.get("/api/settings/llm", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  try {
+    const settings = await getActiveLlmSettings();
+    return res.json({
+      apiKeyConfigured: Boolean(process.env.LLM_API_KEY && process.env.LLM_API_KEY.trim() !== ""),
+      settings,
+    });
+  } catch (err: any) {
+    console.error("Error in GET /api/settings/llm:", err);
+    return res.status(500).json({ message: err?.message || "Failed to load LLM settings" });
+  }
+});
+
+app.post("/api/settings/llm", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  try {
+    const input = normalizeLlmSettingsInput(req.body);
+
+    const updatedBy = user.email ?? user.id;
+
+    await ensureLlmSettingsTableExists();
+
+    await prisma.$transaction([
+      prisma.$executeRaw`
+        UPDATE [dbo].[LlmSettings]
+        SET [IsActive] = 0, [UpdatedAt] = SYSUTCDATETIME(), [UpdatedBy] = ${updatedBy}
+        WHERE [IsActive] = 1
+      `,
+      prisma.$executeRaw`
+        INSERT INTO [dbo].[LlmSettings]
+          ([Provider], [Model], [Temperature], [MaxTokens], [SystemPrompt], [IsActive], [UpdatedAt], [UpdatedBy])
+        VALUES
+          (${input.provider}, ${input.model}, ${input.temperature}, ${input.maxTokens}, ${input.systemPrompt}, 1, SYSUTCDATETIME(), ${updatedBy})
+      `,
+    ]);
+
+    return res.json({ success: true });
+  } catch (err: any) {
+    console.error("Error in POST /api/settings/llm:", err);
+    return res.status(400).json({ message: err?.message || "Failed to save LLM settings" });
+  }
+});
+
+app.post("/api/settings/llm/test", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  try {
+    const apiKey = process.env.LLM_API_KEY;
+    if (!apiKey || apiKey.trim() === "") {
+      return res.json({
+        success: false,
+        message: "LLM_API_KEY is not configured on the server.",
+      });
+    }
+
+    const settings = await getActiveLlmSettings();
+    if (settings.provider !== "openai") {
+      return res.json({
+        success: false,
+        message: `Provider '${settings.provider}' is not supported yet. Configure 'openai' to test.`,
+      });
+    }
+
+    const prompt = settings.systemPrompt || "You are a helpful assistant.";
+
+    const response = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: settings.model,
+        messages: [
+          { role: "system", content: prompt },
+          { role: "user", content: "Reply with: OK" },
+        ],
+        temperature: settings.temperature,
+        max_tokens: Math.min(32, settings.maxTokens),
+      }),
+    });
+
+    if (!response.ok) {
+      let details = "";
+      try {
+        const errorData = await response.json();
+        details =
+          errorData?.error?.message ||
+          errorData?.message ||
+          JSON.stringify(errorData);
+      } catch {
+        // ignore parse errors
+      }
+      return res.json({
+        success: false,
+        message: `OpenAI test failed: ${details || response.statusText}`,
+      });
+    }
+
+    return res.json({ success: true, message: "Connection successful." });
+  } catch (err: any) {
+    console.error("Error in POST /api/settings/llm/test:", err);
+    return res.json({ success: false, message: err?.message || "Connection test failed." });
+  }
+});
+
 app.get("/api/ai/denial-insights", async (req, res) => {
   const user = await requireAuth(req, res);
   if (!user) return;
@@ -3636,9 +3890,10 @@ ${contextSummary}`;
         .slice(-10)
       : [];
 
-    const OPENAI_MODEL = "gpt-4o-mini";
-    const OPENAI_TEMPERATURE = 0.7;
-    const OPENAI_MAX_TOKENS = 1000;
+    const llm = await getActiveLlmSettings();
+    const OPENAI_MODEL = llm.provider === "openai" ? llm.model : "gpt-4o-mini";
+    const OPENAI_TEMPERATURE = llm.provider === "openai" ? llm.temperature : 0.7;
+    const OPENAI_MAX_TOKENS = llm.provider === "openai" ? llm.maxTokens : 1000;
 
     const response = await fetch("https://api.openai.com/v1/chat/completions", {
       method: "POST",

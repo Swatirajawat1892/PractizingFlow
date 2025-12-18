@@ -319,12 +319,12 @@ export default function SettingsPage() {
                 <div className="space-y-2">
                   <Label htmlFor="llm-provider">LLM Provider</Label>
                   <Select value={llmProvider} onValueChange={handleProviderChange}>
-                    <SelectTrigger id="llm-provider" data-testid="select-llm-provider">
+                    <SelectTrigger id="llm-provider" data-testid="select-llm-provider" className="cursor-pointer">
                       <SelectValue placeholder="Select provider" />
                     </SelectTrigger>
                     <SelectContent>
                       {LLM_PROVIDERS.map(provider => (
-                        <SelectItem key={provider.value} value={provider.value}>
+                        <SelectItem disabled={provider.value !== 'openai'} key={provider.value} value={provider.value} className="cursor-pointer">
                           {provider.label}
                         </SelectItem>
                       ))}

@@ -5925,3 +5925,15 @@ model ZipCodeLookup {
   AreaCode   String? @db.VarChar(5)
   IsActive   Boolean @default(true, map: "DF__ZipCodeLo__IsAct__689361F1")
 }
+
+model LlmSettings {
+  Id           Int      @id(map: "PK_LlmSettings") @default(autoincrement())
+  Provider     String   @default("openai") @db.VarChar(50)
+  Model        String   @default("gpt-4o-mini") @db.VarChar(100)
+  Temperature  Decimal? @default(dbgenerated("((0.70))")) @db.Decimal(3, 2)
+  MaxTokens    Int?     @default(1000)
+  SystemPrompt String?  @db.NVarChar(Max)
+  IsActive     Boolean  @default(true)
+  UpdatedAt    DateTime? @default(now()) @db.DateTime
+  UpdatedBy    String?  @db.VarChar(100)
+}
