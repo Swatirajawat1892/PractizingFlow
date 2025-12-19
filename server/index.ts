@@ -1,6 +1,7 @@
 import "dotenv/config";
 import express, { type Request, type Response, type NextFunction } from "express";
 import http from "http";
+import crypto from "crypto";
 
 import { serveStatic } from "./static";
 import { setupVite } from "./vite";
@@ -86,8 +87,40 @@ async function verifyPassword(user: PZ_User, plainPassword: string): Promise<boo
     ? user.UserPassword
     : Buffer.from(user.UserPassword as any);
 
+  // Preferred: SHA-256 hash stored in VARBINARY(32)
+  if (stored.length === 32) {
+    const inputHash = crypto.createHash("sha256").update(plainPassword, "utf8").digest();
+    return crypto.timingSafeEqual(stored, inputHash);
+  }
+
+  // Backward compatibility: older deployments stored plaintext bytes
   const input = Buffer.from(plainPassword, "utf8");
   return Buffer.compare(stored, input) === 0;
+}
+
+function generateStrongPassword(length = 16): string {
+  const lower = "abcdefghijkmnopqrstuvwxyz";
+  const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+  const digits = "23456789";
+  const symbols = "!@#$%^&*_-+=?";
+  const all = lower + upper + digits + symbols;
+
+  const pick = (chars: string) => chars[crypto.randomInt(0, chars.length)]!;
+
+  const chars: string[] = [pick(lower), pick(upper), pick(digits), pick(symbols)];
+  while (chars.length < length) chars.push(pick(all));
+
+  // Fisher–Yates shuffle
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(0, i + 1);
+    [chars[i], chars[j]] = [chars[j]!, chars[i]!];
+  }
+
+  return chars.join("");
+}
+
+function hashPassword(plainPassword: string): Buffer {
+  return crypto.createHash("sha256").update(plainPassword, "utf8").digest(); // 32 bytes
 }
 
 async function getAuthUser(req: Request): Promise<AuthUser | null> {
@@ -439,7 +472,7 @@ app.post("/api/users", async (req, res) => {
     const positionId = await getOrCreatePositionId(department);
 
     const normalizedEmail = email.trim();
-
+    const tempPassword = generateStrongPassword(16);
     const created = await prisma.pZ_User.create({
       data: {
         PracticeId: practiceId,
@@ -447,6 +480,7 @@ app.post("/api/users", async (req, res) => {
         FirstName: firstName.trim(),
         LastName: lastName.trim(),
         PositionId: positionId,
+        UserPassword: hashPassword(tempPassword),
         Active: true,
         IsHide: false,
         IsAdmin: role === "Admin",
@@ -460,7 +494,6 @@ app.post("/api/users", async (req, res) => {
         },
       },
     });
-
     // Ensure a matching entry in PZ_UserRole/PZ_Role if a non-null role is provided
     if (role && typeof role === "string") {
       const roleName = role.trim();
@@ -496,7 +529,7 @@ app.post("/api/users", async (req, res) => {
       },
     });
 
-    return res.status(201).json(mapFullUser(refreshed!));
+    return res.status(201).json({ ...mapFullUser(refreshed!), temporaryPassword: tempPassword });
   } catch (err) {
     console.error("Error in POST /api/users:", err);
     return res.status(500).json({ message: "Failed to create user" });
@@ -997,7 +1030,7 @@ app.post("/api/auth/change-password", async (req, res) => {
     await prisma.pZ_User.update({
       where: { Id: dbUser.Id },
       data: {
-        UserPassword: Buffer.from(newPassword, "utf8"),
+        UserPassword: hashPassword(newPassword),
         ModifiedBy: dbUser.UserName?.substring(0, 15) || "SELF",
         ModifiedDate: new Date(),
       } as any,

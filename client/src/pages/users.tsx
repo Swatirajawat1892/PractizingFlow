@@ -804,7 +804,7 @@ function AddUserDialog({
     const newErrors: typeof errors = {};
 
     if (!formData.email.trim()) {
-      newErrors.email = "Email is required";
+      newErrors.email = "Username is required";
     }
     if (!formData.firstName.trim()) {
       newErrors.firstName = "First name is required";
@@ -854,11 +854,11 @@ function AddUserDialog({
         <form onSubmit={handleSubmit} noValidate>
           <div className="grid gap-4 py-4">
             <div className="grid gap-2">
-              <Label htmlFor="email">Email *</Label>
+              <Label htmlFor="email">Username *</Label>
               <Input
                 id="email"
-                type="email"
-                placeholder="user@example.com"
+                type="text"
+                placeholder="username"
                 value={formData.email}
                 onChange={(e) => {
                   setFormData({ ...formData, email: e.target.value });
