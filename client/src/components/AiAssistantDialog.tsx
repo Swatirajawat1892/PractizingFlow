@@ -111,7 +111,7 @@ export function AiAssistantDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="max-w-2xl max-h-[80vh]">
+      <DialogContent className="max-w-2xl max-h-[100%]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Bot className="h-5 w-5 text-primary" />
@@ -173,7 +173,7 @@ export function AiAssistantDialog({
             )}
             <div className="flex items-center gap-4 text-sm text-muted-foreground">
               {c.InsuranceCompanyName && (
-                <span>Payer: {charge.insuranceCompanyName}</span>
+                <span>Payer: {c.InsuranceCompanyName}</span>
               )}
               {c.DenialAmount && (
                 <span className="text-red-600 font-medium">
@@ -187,7 +187,7 @@ export function AiAssistantDialog({
         {/* Response Area */}
         <div className="flex-1 min-h-[200px]">
           {!response && !generateMutation.isPending && (
-            <div className="flex flex-col items-center justify-center h-full py-8 text-center">
+            <div className="flex flex-col items-center justify-center h-[240px] py-8 text-center">
               <Sparkles className="h-12 w-12 text-primary/50 mb-4" />
               <p className="text-muted-foreground mb-4">
                 Click the button below to generate AI-powered recommendations for resolving this denial.
@@ -196,6 +196,7 @@ export function AiAssistantDialog({
                 onClick={() => generateMutation.mutate(false)}
                 disabled={!(charge as any)?.ReasonCode1}
                 data-testid="button-generate-ai"
+                className="bg-primary text-white hover:bg-primary/80 border-primary-border cursor-pointer"
               >
                 <Bot className="mr-2 h-4 w-4" />
                 Generate Recommendations
@@ -234,7 +235,7 @@ export function AiAssistantDialog({
                     )}
                   </div>
                   <div className="flex items-center gap-2">
-                    <Button variant="ghost" size="sm" onClick={handleCopy}>
+                    <Button className="cursor-pointer" variant="ghost" size="sm" onClick={handleCopy}>
                       {copied ? (
                         <Check className="h-4 w-4 text-green-500" />
                       ) : (
@@ -247,13 +248,14 @@ export function AiAssistantDialog({
                       onClick={handleRegenerate}
                       disabled={generateMutation.isPending}
                       data-testid="button-regenerate-ai"
+                      className="cursor-pointer"
                     >
                       <RefreshCw className="h-4 w-4" />
                     </Button>
                   </div>
                 </div>
               )}
-              <ScrollArea className="h-[300px] rounded-md border p-4">
+              <ScrollArea className="h-[240px] rounded-md border p-4">
                 <div className="prose prose-sm dark:prose-invert max-w-none whitespace-pre-wrap">
                   {response}
                 </div>

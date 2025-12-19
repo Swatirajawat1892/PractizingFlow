@@ -5937,3 +5937,22 @@ model LlmSettings {
   UpdatedAt    DateTime? @default(now()) @db.DateTime
   UpdatedBy    String?  @db.VarChar(100)
 }
+
+model CarcRarcLlmCache {
+  Id             Int       @id(map: "PK_CarcRarcLlmCache") @default(autoincrement())
+  CarcCode        String    @db.VarChar(10)
+  RarcCode        String    @db.VarChar(20)
+  LlmModel        String    @db.VarChar(100)
+  LlmResponse     String    @db.NVarChar(Max)
+  ResponseHash    String?   @db.VarChar(64)
+  TokenUsage      Int?
+  ResponseTimeMs  Int?
+  IsPreferred     Boolean   @default(false)
+  CachedDate      DateTime? @default(now()) @db.DateTime2
+  LastUsedDate    DateTime? @db.DateTime2
+  UsageCount      Int       @default(0)
+
+  @@index([CarcCode, RarcCode], map: "IX_CarcRarcLlmCache_Codes")
+  @@index([LastUsedDate, UsageCount], map: "IX_CarcRarcLlmCache_Usage")
+  @@map("CarcRarcLlmCache")
+}

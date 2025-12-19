@@ -3561,6 +3561,122 @@ END
 `);
 }
 
+async function ensureCarcRarcLlmCacheTableExists(): Promise<void> {
+  // Idempotent: local dev shouldn't require manual SQL.
+  // SQL Server doesn't support CREATE TABLE IF NOT EXISTS.
+  await prisma.$executeRawUnsafe(`
+-- Prefer PascalCase table + column names (no underscores): dbo.CarcRarcLlmCache
+-- Backward compatibility: if an older dbo.carc_rarc_llm_cache exists, rename it.
+IF OBJECT_ID(N'[dbo].[CarcRarcLlmCache]', N'U') IS NULL AND OBJECT_ID(N'[dbo].[carc_rarc_llm_cache]', N'U') IS NOT NULL
+BEGIN
+  BEGIN TRY
+    EXEC sp_rename N'dbo.carc_rarc_llm_cache', N'CarcRarcLlmCache';
+  END TRY BEGIN CATCH END CATCH;
+END
+
+IF OBJECT_ID(N'[dbo].[CarcRarcLlmCache]', N'U') IS NULL
+BEGIN
+  CREATE TABLE [dbo].[CarcRarcLlmCache] (
+    [Id] INT IDENTITY(1,1) NOT NULL CONSTRAINT [PK_CarcRarcLlmCache] PRIMARY KEY,
+    [CarcCode] VARCHAR(10) NOT NULL,
+    [RarcCode] VARCHAR(20) NOT NULL,
+    [LlmModel] VARCHAR(100) NOT NULL,
+    [LlmResponse] NVARCHAR(MAX) NOT NULL,
+    [ResponseHash] VARCHAR(64) NULL,
+    [TokenUsage] INT NULL,
+    [ResponseTimeMs] INT NULL,
+    [IsPreferred] BIT NOT NULL CONSTRAINT [DF_CarcRarcLlmCache_IsPreferred] DEFAULT (0),
+    [CachedDate] DATETIME2 NOT NULL CONSTRAINT [DF_CarcRarcLlmCache_CachedDate] DEFAULT (SYSUTCDATETIME()),
+    [LastUsedDate] DATETIME2 NULL,
+    [UsageCount] INT NOT NULL CONSTRAINT [DF_CarcRarcLlmCache_UsageCount] DEFAULT (0)
+  );
+END
+ELSE
+BEGIN
+  -- Backward-compat migration: earlier versions used snake_case column names.
+  -- Keep this block safe (ignore errors) so environments without rename permissions don't break.
+  BEGIN TRY
+    IF COL_LENGTH(N'dbo.CarcRarcLlmCache', N'carc_code') IS NOT NULL AND COL_LENGTH(N'dbo.CarcRarcLlmCache', N'CarcCode') IS NULL
+      EXEC sp_rename N'dbo.CarcRarcLlmCache.carc_code', N'CarcCode', N'COLUMN';
+  END TRY BEGIN CATCH END CATCH;
+
+  BEGIN TRY
+    IF COL_LENGTH(N'dbo.CarcRarcLlmCache', N'rarc_code') IS NOT NULL AND COL_LENGTH(N'dbo.CarcRarcLlmCache', N'RarcCode') IS NULL
+      EXEC sp_rename N'dbo.CarcRarcLlmCache.rarc_code', N'RarcCode', N'COLUMN';
+  END TRY BEGIN CATCH END CATCH;
+
+  BEGIN TRY
+    IF COL_LENGTH(N'dbo.CarcRarcLlmCache', N'llm_model') IS NOT NULL AND COL_LENGTH(N'dbo.CarcRarcLlmCache', N'LlmModel') IS NULL
+      EXEC sp_rename N'dbo.CarcRarcLlmCache.llm_model', N'LlmModel', N'COLUMN';
+  END TRY BEGIN CATCH END CATCH;
+
+  BEGIN TRY
+    IF COL_LENGTH(N'dbo.CarcRarcLlmCache', N'llm_response') IS NOT NULL AND COL_LENGTH(N'dbo.CarcRarcLlmCache', N'LlmResponse') IS NULL
+      EXEC sp_rename N'dbo.CarcRarcLlmCache.llm_response', N'LlmResponse', N'COLUMN';
+  END TRY BEGIN CATCH END CATCH;
+
+  BEGIN TRY
+    IF COL_LENGTH(N'dbo.CarcRarcLlmCache', N'response_hash') IS NOT NULL AND COL_LENGTH(N'dbo.CarcRarcLlmCache', N'ResponseHash') IS NULL
+      EXEC sp_rename N'dbo.CarcRarcLlmCache.response_hash', N'ResponseHash', N'COLUMN';
+  END TRY BEGIN CATCH END CATCH;
+
+  BEGIN TRY
+    IF COL_LENGTH(N'dbo.CarcRarcLlmCache', N'token_usage') IS NOT NULL AND COL_LENGTH(N'dbo.CarcRarcLlmCache', N'TokenUsage') IS NULL
+      EXEC sp_rename N'dbo.CarcRarcLlmCache.token_usage', N'TokenUsage', N'COLUMN';
+  END TRY BEGIN CATCH END CATCH;
+
+  BEGIN TRY
+    IF COL_LENGTH(N'dbo.CarcRarcLlmCache', N'response_time_ms') IS NOT NULL AND COL_LENGTH(N'dbo.CarcRarcLlmCache', N'ResponseTimeMs') IS NULL
+      EXEC sp_rename N'dbo.CarcRarcLlmCache.response_time_ms', N'ResponseTimeMs', N'COLUMN';
+  END TRY BEGIN CATCH END CATCH;
+
+  BEGIN TRY
+    IF COL_LENGTH(N'dbo.CarcRarcLlmCache', N'is_preferred') IS NOT NULL AND COL_LENGTH(N'dbo.CarcRarcLlmCache', N'IsPreferred') IS NULL
+      EXEC sp_rename N'dbo.CarcRarcLlmCache.is_preferred', N'IsPreferred', N'COLUMN';
+  END TRY BEGIN CATCH END CATCH;
+
+  BEGIN TRY
+    IF COL_LENGTH(N'dbo.CarcRarcLlmCache', N'cached_date') IS NOT NULL AND COL_LENGTH(N'dbo.CarcRarcLlmCache', N'CachedDate') IS NULL
+      EXEC sp_rename N'dbo.CarcRarcLlmCache.cached_date', N'CachedDate', N'COLUMN';
+  END TRY BEGIN CATCH END CATCH;
+
+  BEGIN TRY
+    IF COL_LENGTH(N'dbo.CarcRarcLlmCache', N'last_used_date') IS NOT NULL AND COL_LENGTH(N'dbo.CarcRarcLlmCache', N'LastUsedDate') IS NULL
+      EXEC sp_rename N'dbo.CarcRarcLlmCache.last_used_date', N'LastUsedDate', N'COLUMN';
+  END TRY BEGIN CATCH END CATCH;
+
+  BEGIN TRY
+    IF COL_LENGTH(N'dbo.CarcRarcLlmCache', N'usage_count') IS NOT NULL AND COL_LENGTH(N'dbo.CarcRarcLlmCache', N'UsageCount') IS NULL
+      EXEC sp_rename N'dbo.CarcRarcLlmCache.usage_count', N'UsageCount', N'COLUMN';
+  END TRY BEGIN CATCH END CATCH;
+END
+
+-- Index: (CarcCode, RarcCode)
+IF OBJECT_ID(N'[dbo].[CarcRarcLlmCache]', N'U') IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = N'IX_CarcRarcLlmCache_Codes'
+      AND object_id = OBJECT_ID(N'[dbo].[CarcRarcLlmCache]')
+  )
+BEGIN
+  CREATE INDEX [IX_CarcRarcLlmCache_Codes] ON [dbo].[CarcRarcLlmCache] ([CarcCode], [RarcCode]);
+END
+
+-- Index: (LastUsedDate DESC, UsageCount DESC)
+IF OBJECT_ID(N'[dbo].[CarcRarcLlmCache]', N'U') IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes
+    WHERE name = N'IX_CarcRarcLlmCache_Usage'
+      AND object_id = OBJECT_ID(N'[dbo].[CarcRarcLlmCache]')
+  )
+BEGIN
+  CREATE INDEX [IX_CarcRarcLlmCache_Usage] ON [dbo].[CarcRarcLlmCache] ([LastUsedDate] DESC, [UsageCount] DESC);
+END
+`);
+}
+
 function toFiniteNumber(value: unknown, fallback: number): number {
   const n = typeof value === "number" ? value : Number(value);
   return Number.isFinite(n) ? n : fallback;
@@ -3589,6 +3705,55 @@ async function getActiveLlmSettings(): Promise<LlmSettings> {
     maxTokens: Math.max(100, Math.min(4000, Math.trunc(toFiniteNumber(row?.maxTokens, 1000)))),
     systemPrompt: typeof row?.systemPrompt === "string" ? row.systemPrompt : null,
   };
+}
+
+type CreateLlmCacheInput = {
+  carcCode: string;
+  rarcCode: string;
+  llmModel: string;
+  llmResponse: string;
+  responseHash?: string | null;
+  tokenUsage?: number | null;
+  responseTimeMs?: number | null;
+  isPreferred?: boolean;
+};
+
+async function getLlmCache(carcCode: string, rarcCode: string) {
+  await ensureCarcRarcLlmCacheTableExists();
+  return prisma.carcRarcLlmCache.findFirst({
+    where: { CarcCode: carcCode, RarcCode: rarcCode },
+    orderBy: [{ IsPreferred: "desc" }, { UsageCount: "desc" }, { CachedDate: "desc" }],
+  });
+}
+
+async function createLlmCache(input: CreateLlmCacheInput) {
+  await ensureCarcRarcLlmCacheTableExists();
+  return prisma.carcRarcLlmCache.create({
+    data: {
+      CarcCode: input.carcCode,
+      RarcCode: input.rarcCode,
+      LlmModel: input.llmModel,
+      LlmResponse: input.llmResponse,
+      ResponseHash: input.responseHash ?? null,
+      TokenUsage: input.tokenUsage ?? null,
+      ResponseTimeMs: input.responseTimeMs ?? null,
+      IsPreferred: input.isPreferred ?? false,
+      UsageCount: 1,
+      LastUsedDate: new Date(),
+      // CachedDate default handled by DB
+    },
+  });
+}
+
+async function updateLlmCacheUsage(id: number) {
+  await ensureCarcRarcLlmCacheTableExists();
+  return prisma.carcRarcLlmCache.update({
+    where: { Id: id },
+    data: {
+      UsageCount: { increment: 1 },
+      LastUsedDate: new Date(),
+    },
+  });
 }
 
 function normalizeLlmSettingsInput(body: any): LlmSettings {
@@ -3723,6 +3888,184 @@ app.post("/api/settings/llm/test", async (req, res) => {
   } catch (err: any) {
     console.error("Error in POST /api/settings/llm/test:", err);
     return res.json({ success: false, message: err?.message || "Connection test failed." });
+  }
+});
+
+// Generate AI recommendations for a denial using configured LLM (OpenAI only for now)
+app.post("/api/llm/generate-actions", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  try {
+    const {
+      carcCode: carcCodeRaw,
+      rarcCode: rarcCodeRaw,
+      carcDescription,
+      rarcDescription,
+      // Additional clinical context (no PHI)
+      cptCode,
+      cptDescription,
+      icdCodes,
+      modifiers,
+      placeOfService,
+      chargeAmount,
+      denialAmount,
+      payerName,
+      skipCache,
+    } = req.body ?? {};
+
+    const carcCode = (typeof carcCodeRaw === "string" ? carcCodeRaw : String(carcCodeRaw ?? "")).trim();
+    if (!carcCode) {
+      return res.status(400).json({ message: "CARC code is required" });
+    }
+
+    const rarcCode =
+      typeof rarcCodeRaw === "string" && rarcCodeRaw.trim() !== ""
+        ? rarcCodeRaw.trim()
+        : "none";
+
+    const shouldSkipCache = skipCache === true;
+
+    const apiKey = process.env.LLM_API_KEY;
+    if (!apiKey || apiKey.trim() === "") {
+      return res.status(400).json({
+        message: "LLM API key not configured. Please add LLM_API_KEY to environment secrets.",
+      });
+    }
+
+    const settings = await getActiveLlmSettings();
+    if (settings.provider !== "openai") {
+      return res.status(400).json({
+        message: `Provider '${settings.provider}' is not supported for generate-actions yet. Configure 'openai'.`,
+      });
+    }
+
+    // Check for existing cached response (unless skipCache is true)
+    if (!shouldSkipCache) {
+      const existingCache = await getLlmCache(carcCode, rarcCode);
+      if (existingCache) {
+        await updateLlmCacheUsage(existingCache.Id);
+        return res.json({
+          response: existingCache.LlmResponse,
+          cached: true,
+          model: existingCache.LlmModel,
+          responseTimeMs: existingCache.ResponseTimeMs ?? undefined,
+        });
+      }
+    }
+
+    // Build the prompt with enhanced clinical context (no PHI - only codes and billing info)
+    const systemPrompt =
+      settings.systemPrompt ||
+      "You are a medical billing specialist assistant helping healthcare organizations resolve claim denials. When given denial codes and clinical context, provide clear, actionable steps to resolve the denial. Focus on billing and coding strategies, documentation requirements, and appeal processes.";
+
+    let clinicalContext = "";
+    const icdList = Array.isArray(icdCodes) ? icdCodes.filter(Boolean) : [];
+    const modifierList = Array.isArray(modifiers) ? modifiers.filter(Boolean) : [];
+
+    if (cptCode || icdList.length > 0 || modifierList.length > 0 || placeOfService) {
+      clinicalContext = `\n\nCLINICAL CONTEXT (for billing analysis only):`;
+      if (cptCode) {
+        clinicalContext += `\nCPT Code: ${cptCode}${cptDescription ? ` - ${cptDescription}` : ""}`;
+      }
+      if (icdList.length > 0) {
+        clinicalContext += `\nDiagnosis Codes (ICD-10): ${icdList.join(", ")}`;
+      }
+      if (modifierList.length > 0) {
+        clinicalContext += `\nModifiers: ${modifierList.join(", ")}`;
+      }
+      if (placeOfService) {
+        clinicalContext += `\nPlace of Service: ${placeOfService}`;
+      }
+    }
+
+    let financialContext = "";
+    if (chargeAmount || denialAmount || payerName) {
+      financialContext = `\n\nFINANCIAL CONTEXT:`;
+      if (payerName) financialContext += `\nPayer: ${payerName}`;
+      if (chargeAmount) financialContext += `\nCharge Amount: $${chargeAmount}`;
+      if (denialAmount) financialContext += `\nDenial Amount: $${denialAmount}`;
+    }
+
+    const userPrompt = `Please provide step-by-step action recommendations to resolve a claim denial with the following information:
+
+DENIAL REASON CODES:
+CARC Code: ${carcCode}${carcDescription ? ` - ${carcDescription}` : ""}
+${rarcCode && rarcCode !== "none" ? `RARC Code: ${rarcCode}${rarcDescription ? ` - ${rarcDescription}` : ""}` : "No RARC code provided"}${clinicalContext}${financialContext}
+
+Please provide:
+1. A brief explanation of what this denial means
+2. Root cause analysis based on the codes and clinical context
+3. 3-5 specific, actionable steps to resolve this denial
+4. Required documentation for appeal (if applicable)
+5. Coding corrections or modifier recommendations (if applicable)
+6. Typical timeline for resolution
+
+Format your response as clear, organized sections.`;
+
+    const startTime = Date.now();
+
+    const response = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: settings.model || "gpt-4o-mini",
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt },
+        ],
+        temperature: Number.isFinite(Number(settings.temperature)) ? settings.temperature : 0.7,
+        max_tokens: settings.maxTokens || 1000,
+      }),
+    });
+
+    if (!response.ok) {
+      let details = "";
+      try {
+        const errorData = await response.json();
+        details =
+          errorData?.error?.message ||
+          errorData?.message ||
+          JSON.stringify(errorData);
+      } catch {
+        // ignore parse errors
+      }
+      throw new Error(`OpenAI API error: ${details || response.statusText}`);
+    }
+
+    const data = await response.json();
+    const llmResponse: string = data?.choices?.[0]?.message?.content ?? "";
+    const tokenUsage: number | undefined = data?.usage?.total_tokens;
+    const responseTimeMs = Date.now() - startTime;
+
+    const responseHash = crypto
+      .createHash("sha256")
+      .update(`${settings.model}\n${systemPrompt}\n${userPrompt}\n${llmResponse}`, "utf8")
+      .digest("hex");
+
+    await createLlmCache({
+      carcCode,
+      rarcCode,
+      llmModel: `openai/${settings.model || "gpt-4o-mini"}`,
+      llmResponse,
+      responseHash,
+      tokenUsage: typeof tokenUsage === "number" ? tokenUsage : null,
+      responseTimeMs,
+      isPreferred: false,
+    });
+
+    return res.json({
+      response: llmResponse,
+      cached: false,
+      model: `openai/${settings.model || "gpt-4o-mini"}`,
+      responseTimeMs,
+    });
+  } catch (error: any) {
+    console.error("Error generating LLM actions:", error);
+    return res.status(500).json({ message: error?.message || "Failed to generate AI recommendations" });
   }
 });
 
