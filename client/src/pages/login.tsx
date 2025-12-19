@@ -191,7 +191,7 @@ export default function Login() {
           </CardContent>
         </Card>
 
-        <p className="text-center text-sm text-muted-foreground mt-6">
+        {/* <p className="text-center text-sm text-muted-foreground mt-6">
           Don't have an account?{" "}
           <Button
             variant="link"
@@ -201,7 +201,7 @@ export default function Login() {
           >
             Contact your administrator
           </Button>
-        </p>
+        </p> */}
       </div>
     </div>
   );
