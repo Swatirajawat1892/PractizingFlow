@@ -1074,7 +1074,7 @@ export default function ChargeDetailsPage() {
                         {/* Generate AI Recommendations Button */}
                         <Button
                           variant="default"
-                          className="w-full gap-2 bg-purple-600 hover:bg-purple-700"
+                          className="w-full gap-2 bg-purple-600 hover:bg-purple-700 cursor-pointer"
                           onClick={() => generateAiMutation.mutate(false)}
                           disabled={generateAiMutation.isPending}
                           data-testid="button-generate-ai"
