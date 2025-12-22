@@ -29,13 +29,7 @@ export default function Login() {
     const newErrors: typeof errors = {};
 
     if (!formData.UserName.trim()) {
-      newErrors.UserName = "User Name is required";
-    } else {
-      // Basic UserName format check
-      // const UserNamePattern = /^\S+@\S+\.\S+$/;
-      // if (!UserNamePattern.test(formData.UserName.trim())) {
-      //   newErrors.UserName = "Please enter a valid UserName address";
-      // }
+      newErrors.UserName = "Username or email is required";
     }
 
     if (!formData.password.trim()) {
@@ -110,11 +104,11 @@ export default function Login() {
           <CardContent>
             <form onSubmit={handleSubmit} noValidate className="space-y-4">
               <div className="space-y-2">
-                <Label htmlFor="UserName">User Name</Label>
+                <Label htmlFor="UserName">Username or Email</Label>
                 <Input
                   id="UserName"
                   type="text"
-                  placeholder="Enter your user name"
+                  placeholder="Enter your username or email"
                   value={formData.UserName}
                   onChange={(e) => {
                     setFormData({ ...formData, UserName: e.target.value });

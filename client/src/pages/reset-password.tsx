@@ -3,6 +3,7 @@ import { useLocation, useSearch } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp";
 import { Label } from "@/components/ui/label";
 import { ShieldAlert, Eye, EyeOff, Loader2, CheckCircle2, AlertCircle } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
@@ -17,6 +18,12 @@ export default function ResetPassword() {
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [code, setCode] = useState("");
+  const [errors, setErrors] = useState<{
+    code?: string;
+    password?: string;
+    confirmPassword?: string;
+  }>({});
   const [formData, setFormData] = useState({
     password: "",
     confirmPassword: "",
@@ -28,7 +35,10 @@ export default function ResetPassword() {
 
   useEffect(() => {
     const validateToken = async () => {
+      console.log("[reset-password] URL params - token:", token ? token.substring(0, 8) + "..." : "missing", "email:", email);
+      
       if (!token || !email) {
+        console.error("[reset-password] Missing token or email in URL");
         setIsTokenValid(false);
         setIsValidating(false);
         return;
@@ -44,8 +54,14 @@ export default function ResetPassword() {
         });
 
         const data = await response.json();
-        setIsTokenValid(data.valid);
+        console.log("[reset-password] Token validation response:", data);
+        setIsTokenValid(data.valid === true);
+        
+        if (!data.valid) {
+          console.error("[reset-password] Token validation failed. Token:", token.substring(0, 8) + "...", "Email:", email);
+        }
       } catch (error) {
+        console.error("[reset-password] Error validating token:", error);
         setIsTokenValid(false);
       } finally {
         setIsValidating(false);
@@ -58,21 +74,28 @@ export default function ResetPassword() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (formData.password !== formData.confirmPassword) {
-      toast({
-        title: "Passwords Don't Match",
-        description: "Please make sure both passwords are the same.",
-        variant: "destructive",
-      });
-      return;
+    const newErrors: typeof errors = {};
+
+    if (!code.trim()) {
+      newErrors.code = "Code is required";
+    } else if (!/^\d{6}$/.test(code)) {
+      newErrors.code = "Please enter the 6-digit code from your email.";
     }
 
-    if (formData.password.length < 8) {
-      toast({
-        title: "Password Too Short",
-        description: "Password must be at least 8 characters long.",
-        variant: "destructive",
-      });
+    if (!formData.password.trim()) {
+      newErrors.password = "Password is required";
+    } else if (formData.password.length < 8) {
+      newErrors.password = "Password must be at least 8 characters long.";
+    }
+
+    if (!formData.confirmPassword.trim()) {
+      newErrors.confirmPassword = "Confirm Password is required";
+    } else if (formData.password !== formData.confirmPassword) {
+      newErrors.confirmPassword = "Passwords do not match.";
+    }
+
+    if (Object.keys(newErrors).length > 0) {
+      setErrors(newErrors);
       return;
     }
 
@@ -87,6 +110,7 @@ export default function ResetPassword() {
         body: JSON.stringify({
           token,
           email,
+          code,
           password: formData.password,
         }),
       });
@@ -147,7 +171,7 @@ export default function ResetPassword() {
               </p>
               <Button 
                 onClick={() => setLocation("/forgot-password")}
-                className="w-full"
+                className="w-full cursor-pointer"
                 data-testid="button-request-new-link"
               >
                 Request New Reset Link
@@ -181,7 +205,7 @@ export default function ResetPassword() {
               </p>
               <Button 
                 onClick={() => setLocation("/login")}
-                className="w-full"
+                className="w-full cursor-pointer"
                 data-testid="button-go-to-login"
               >
                 Sign In
@@ -207,11 +231,44 @@ export default function ResetPassword() {
           <CardHeader className="text-center">
             <CardTitle className="text-2xl font-heading">Reset Password</CardTitle>
             <CardDescription>
-              Enter your new password below.
+              Enter the 6-digit code from your email and set a new password.
             </CardDescription>
           </CardHeader>
           <CardContent>
             <form onSubmit={handleSubmit} className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="code">6-digit Code</Label>
+                <div className="flex justify-center">
+                  <InputOTP
+                    maxLength={6}
+                    value={code}
+                    onChange={(value) => {
+                      setCode(value);
+                      if (errors.code) setErrors((prev) => ({ ...prev, code: undefined }));
+                    }}
+                    inputMode="numeric"
+                    pattern="\d*"
+                    disabled={isLoading}
+                    data-testid="input-reset-code"
+                    className={errors.code ? "border-red-500 focus-visible:ring-red-500" : ""}
+                  >
+                    <InputOTPGroup>
+                      <InputOTPSlot index={0} />
+                      <InputOTPSlot index={1} />
+                      <InputOTPSlot index={2} />
+                      <InputOTPSlot index={3} />
+                      <InputOTPSlot index={4} />
+                      <InputOTPSlot index={5} />
+                    </InputOTPGroup>
+                  </InputOTP>
+                </div>
+                <p className="text-xs text-muted-foreground text-center">
+                  We sent a 6-digit code to your email.
+                </p>
+                {errors.code && (
+                  <p className="mt-1 text-xs text-red-500 text-center">{errors.code}</p>
+                )}
+              </div>
               <div className="space-y-2">
                 <Label htmlFor="password">New Password</Label>
                 <div className="relative">
@@ -220,16 +277,19 @@ export default function ResetPassword() {
                     type={showPassword ? "text" : "password"}
                     placeholder="Enter new password"
                     value={formData.password}
-                    onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                    required
+                    onChange={(e) => {
+                      setFormData({ ...formData, password: e.target.value });
+                      if (errors.password) setErrors((prev) => ({ ...prev, password: undefined }));
+                    }}
                     disabled={isLoading}
                     data-testid="input-password"
+                    className={errors.password ? "border-red-500 focus-visible:ring-red-500" : ""}
                   />
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon"
-                    className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
+                    className="absolute right-0 top-0 h-full px-3 hover:bg-transparent cursor-pointer"
                     onClick={() => setShowPassword(!showPassword)}
                     data-testid="button-toggle-password"
                   >
@@ -241,6 +301,9 @@ export default function ResetPassword() {
                   </Button>
                 </div>
                 <p className="text-xs text-muted-foreground">Must be at least 8 characters</p>
+                {errors.password && (
+                  <p className="mt-1 text-xs text-red-500">{errors.password}</p>
+                )}
               </div>
               <div className="space-y-2">
                 <Label htmlFor="confirmPassword">Confirm Password</Label>
@@ -248,18 +311,22 @@ export default function ResetPassword() {
                   <Input
                     id="confirmPassword"
                     type={showConfirmPassword ? "text" : "password"}
-                    placeholder="Confirm new password"
+                    placeholder="Confirm password"
                     value={formData.confirmPassword}
-                    onChange={(e) => setFormData({ ...formData, confirmPassword: e.target.value })}
-                    required
+                    onChange={(e) => {
+                      setFormData({ ...formData, confirmPassword: e.target.value });
+                      if (errors.confirmPassword)
+                        setErrors((prev) => ({ ...prev, confirmPassword: undefined }));
+                    }}
                     disabled={isLoading}
                     data-testid="input-confirm-password"
+                    className={errors.confirmPassword ? "border-red-500 focus-visible:ring-red-500" : ""}
                   />
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon"
-                    className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
+                    className="absolute right-0 top-0 h-full px-3 hover:bg-transparent cursor-pointer"
                     onClick={() => setShowConfirmPassword(!showConfirmPassword)}
                     data-testid="button-toggle-confirm-password"
                   >
@@ -270,10 +337,13 @@ export default function ResetPassword() {
                     )}
                   </Button>
                 </div>
+                {errors.confirmPassword && (
+                  <p className="mt-1 text-xs text-red-500">{errors.confirmPassword}</p>
+                )}
               </div>
               <Button 
                 type="submit" 
-                className="w-full" 
+                className="w-full cursor-pointer" 
                 disabled={isLoading}
                 data-testid="button-submit"
               >

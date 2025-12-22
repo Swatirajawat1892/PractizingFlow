@@ -7,7 +7,7 @@ import { serveStatic } from "./static";
 import { setupVite } from "./vite";
 import { connectDB } from "./sqldb";
 import { prisma } from "./prisma";
-import { buildPasswordResetEmail, buildTemporaryPasswordEmail, sendEmail } from "./email";
+import { buildForgotPasswordEmail, buildPasswordResetEmail, buildTemporaryPasswordEmail, sendEmail } from "./email";
 import type { ChargesReportData, PZ_User } from "@prisma/client";
 
 // Ensure BigInt values from SQL Server (e.g. Id bigint) can be safely JSON-serialized
@@ -1146,19 +1146,21 @@ app.post("/api/auth/login", async (req, res) => {
   const { UserName, UserPassword } = req.body ?? {};
 
   if (!UserName || !UserPassword) {
-    return res.status(400).json({ message: "UserName and UserPassword are required" });
+    return res.status(400).json({ message: "Username/Email and password are required" });
   }
 
   try {
+    // Allow login with either username or email
+    const input = UserName.trim();
     const user = await prisma.pZ_User.findFirst({
       where: {
-        UserName,
+        OR: [{ UserName: input }, { Email: input }],
         Active: true,
-      },
+      } as any,
     });
 
     if (!user || !(await verifyPassword(user, UserPassword))) {
-      return res.status(401).json({ message: "Invalid username or password" });
+      return res.status(401).json({ message: "Invalid username/email or password" });
     }
 
     const authUser = mapUserRecord(user);
@@ -1181,6 +1183,257 @@ app.post("/api/auth/login", async (req, res) => {
 app.post("/api/auth/logout", (_req, res) => {
   res.clearCookie(AUTH_COOKIE_NAME);
   return res.json({ message: "Logout successful" });
+});
+
+// Forgot password: send reset link + 6-digit code (token in URL)
+app.post("/api/auth/forgot-password", async (req, res) => {
+  const { email } = req.body ?? {};
+
+  // Always return success to avoid user enumeration
+  const okResponse = () => res.json({ message: "If an account exists, a reset email will be sent." });
+
+  if (!email || typeof email !== "string") return okResponse();
+  const input = email.trim();
+  if (input === "") return okResponse();
+
+  try {
+    // Find by Email first, then fall back to UserName for legacy setups
+    const user = await prisma.pZ_User.findFirst({
+      where: {
+        OR: [{ Email: input }, { UserName: input }],
+      } as any,
+    });
+
+    if (!user) return okResponse();
+    const toEmail = (user as any).Email as string | null;
+    if (!toEmail) return okResponse();
+
+    const token = crypto.randomBytes(32).toString("hex");
+    const code = String(crypto.randomInt(100000, 1000000)); // 6 digits
+    const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
+
+    // Keep only the most recent reset token for this user
+    await prisma.pZ_UserAuthentication.deleteMany({ where: { UserId: user.Id } });
+    
+    try {
+      const authRecord = await prisma.pZ_UserAuthentication.create({
+        data: {
+          UserId: user.Id,
+          Token: token,
+          SmallToken: code,
+          ExpiryDateTime: expiresAt,
+          CreatedDateTime: new Date(),
+        } as any,
+      });
+      // Verify the token was stored correctly
+      const verifyRecord = await prisma.pZ_UserAuthentication.findUnique({
+        where: { Id: authRecord.Id },
+      });
+      if (!verifyRecord || verifyRecord.Token !== token) {
+        console.error(`[forgot-password] WARNING: Token verification failed! Stored: ${verifyRecord?.Token ? verifyRecord.Token.substring(0, 8) : "null"}, Expected: ${token.substring(0, 8)}...`);
+      } else {
+        console.log(`[forgot-password] Token verified successfully in database`);
+      }
+    } catch (createErr: any) {
+      console.error(`[forgot-password] Failed to create auth record:`, createErr);
+      throw createErr; // Re-throw to be caught by outer try-catch
+    }
+
+    const baseUrl =
+      (typeof req.headers.origin === "string" && req.headers.origin) ||
+      `${req.protocol}://${req.get("host")}`;
+    const resetLink = `${baseUrl}/reset-password?token=${encodeURIComponent(token)}&email=${encodeURIComponent(toEmail)}`;
+
+    const { html, text } = buildForgotPasswordEmail({
+      resetLink,
+      code,
+      userName: user.UserName,
+    });
+
+    await sendEmail({
+      to: toEmail,
+      subject: "Your DenialFlow password reset code",
+      html,
+      text,
+    });
+
+    return okResponse();
+  } catch (err) {
+    console.error("Error in /api/auth/forgot-password:", err);
+    return okResponse();
+  }
+});
+
+// Validate reset token (used by client/reset-password.tsx)
+app.post("/api/auth/validate-reset-token", async (req, res) => {
+  const { token, email } = req.body ?? {};
+  if (!token || typeof token !== "string" || !email || typeof email !== "string") {
+    console.log(`[validate-reset-token] Missing token or email. Token: ${token ? "present" : "missing"}, Email: ${email ? "present" : "missing"}`);
+    return res.json({ valid: false });
+  }
+
+  try {
+    const now = new Date();
+    // Use raw SQL by default - Prisma has issues with SQL Server Text fields
+    // SQL Server Text fields require special handling
+    let record: any = null;
+    
+    try {
+      // Try parameterized query first (safest)
+      const rawResults = await prisma.$queryRaw<any[]>`
+        SELECT Id, UserId, Token, SmallToken, ExpiryDateTime, CreatedDateTime
+        FROM dbo.PZ_UserAuthentication
+        WHERE CAST(Token AS NVARCHAR(MAX)) = CAST(${token} AS NVARCHAR(MAX))
+          AND ExpiryDateTime IS NOT NULL
+          AND ExpiryDateTime > ${now}
+      `;
+      
+      if (rawResults && rawResults.length > 0) {
+        record = {
+          Id: rawResults[0].Id,
+          UserId: rawResults[0].UserId,
+          Token: rawResults[0].Token,
+          SmallToken: rawResults[0].SmallToken,
+          ExpiryDateTime: rawResults[0].ExpiryDateTime ? new Date(rawResults[0].ExpiryDateTime) : null,
+          CreatedDateTime: rawResults[0].CreatedDateTime ? new Date(rawResults[0].CreatedDateTime) : null,
+        };
+        console.log(`[validate-reset-token] Raw SQL query found valid record:`, {
+          Id: record.Id,
+          UserId: record.UserId,
+          Expires: record.ExpiryDateTime?.toISOString(),
+        });
+      }
+      
+      // Debug: Check all records with this token (expired or not) for logging
+      const allRecords = await prisma.$queryRaw<any[]>`
+        SELECT Id, UserId, Token, SmallToken, ExpiryDateTime, CreatedDateTime
+        FROM dbo.PZ_UserAuthentication
+        WHERE CAST(Token AS NVARCHAR(MAX)) = CAST(${token} AS NVARCHAR(MAX))
+      `;
+      
+    } catch (rawErr: any) {
+      console.error(`[validate-reset-token] Raw SQL query error:`, rawErr);
+      // Fallback to Prisma (might not work but worth trying)
+      try {
+        record = await prisma.pZ_UserAuthentication.findFirst({
+          where: {
+            Token: token,
+            ExpiryDateTime: {
+              gt: now,
+            },
+          } as any,
+        });
+        if (record) {
+          console.log(`[validate-reset-token] Prisma fallback found record`);
+        }
+      } catch (prismaErr) {
+        console.error(`[validate-reset-token] Prisma fallback also failed:`, prismaErr);
+      }
+    }
+
+    if (!record) {
+      console.log(`[validate-reset-token] Token not found or expired. Token: ${token.substring(0, 8)}..., Email: ${email}`);
+      // Check if token exists but is expired
+      const expiredRecord = await prisma.pZ_UserAuthentication.findFirst({
+        where: {
+          Token: token,
+        } as any,
+      });
+      if (expiredRecord) {
+        console.log(`[validate-reset-token] Token found but expired. Expiry: ${expiredRecord.ExpiryDateTime?.toISOString() || "null"}`);
+      } else {
+        console.log(`[validate-reset-token] Token not found in database at all`);
+      }
+      return res.json({ valid: false });
+    }
+
+    return res.json({ valid: true });
+  } catch (err) {
+    console.error("Error in /api/auth/validate-reset-token:", err);
+    return res.json({ valid: false });
+  }
+});
+
+// Reset password (token + email + 6-digit code + new password)
+app.post("/api/auth/reset-password", async (req, res) => {
+  const { token, email, code, password } = req.body ?? {};
+
+  if (!token || typeof token !== "string") return res.status(400).json({ message: "Token is required" });
+  if (!email || typeof email !== "string") return res.status(400).json({ message: "Email is required" });
+  if (!code || typeof code !== "string") return res.status(400).json({ message: "Code is required" });
+  if (!password || typeof password !== "string") return res.status(400).json({ message: "Password is required" });
+  if (password.length < 8) return res.status(400).json({ message: "Password must be at least 8 characters" });
+  if (!/^\d{6}$/.test(code.trim())) return res.status(400).json({ message: "Code must be 6 digits" });
+
+  try {
+    // Use raw SQL for Text field queries (Prisma has issues with SQL Server Text fields)
+    const now = new Date();
+    const rawResults = await prisma.$queryRaw<any[]>`
+      SELECT Id, UserId, Token, SmallToken, ExpiryDateTime, CreatedDateTime
+      FROM dbo.PZ_UserAuthentication
+      WHERE CAST(Token AS NVARCHAR(MAX)) = CAST(${token} AS NVARCHAR(MAX))
+        AND SmallToken = ${code.trim()}
+        AND ExpiryDateTime IS NOT NULL
+        AND ExpiryDateTime > ${now}
+    `;
+    
+    let record: any = null;
+    if (rawResults && rawResults.length > 0) {
+      record = {
+        Id: rawResults[0].Id,
+        UserId: rawResults[0].UserId,
+        Token: rawResults[0].Token,
+        SmallToken: rawResults[0].SmallToken,
+        ExpiryDateTime: rawResults[0].ExpiryDateTime ? new Date(rawResults[0].ExpiryDateTime) : null,
+        CreatedDateTime: rawResults[0].CreatedDateTime ? new Date(rawResults[0].CreatedDateTime) : null,
+      };
+    }
+    
+    // Fallback to Prisma if raw SQL fails
+    if (!record) {
+      try {
+        record = await prisma.pZ_UserAuthentication.findFirst({
+          where: {
+            Token: { equals: token },
+            SmallToken: { equals: code.trim() },
+            ExpiryDateTime: { not: null, gt: new Date() },
+          } as any,
+        });
+      } catch (prismaErr) {
+        console.error(`[reset-password] Prisma fallback failed:`, prismaErr);
+      }
+    }
+
+    if (!record) {
+      console.log(`[reset-password] Token/code not found or expired. Token: ${token.substring(0, 8)}..., Code: ${code}`);
+      return res.status(400).json({ message: "Invalid or expired token/code" });
+    }
+
+    const user = await prisma.pZ_User.findUnique({ where: { Id: record.UserId } });
+    if (!user) return res.status(400).json({ message: "Invalid reset request" });
+
+    const matchEmail = (user as any).Email ?? user.UserName;
+    if (email.trim() !== String(matchEmail).trim()) {
+      return res.status(400).json({ message: "Invalid reset request" });
+    }
+
+    await prisma.pZ_User.update({
+      where: { Id: user.Id },
+      data: {
+        UserPassword: hashPassword(password),
+        ModifiedBy: "SYSTEM",
+        ModifiedDate: new Date(),
+      } as any,
+    });
+
+    // Invalidate tokens for this user
+    await prisma.pZ_UserAuthentication.deleteMany({ where: { UserId: user.Id } });
+
+    return res.json({ message: "Password reset successfully" });
+  } catch (err) {
+    console.error("Error in /api/auth/reset-password:", err);
+    return res.status(500).json({ message: "Failed to reset password" });
+  }
 });
 
 // Change password for the currently authenticated user

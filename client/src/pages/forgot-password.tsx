@@ -13,9 +13,30 @@ export default function ForgotPassword() {
   const [isLoading, setIsLoading] = useState(false);
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [email, setEmail] = useState("");
+  const [errors, setErrors] = useState<{
+    email?: string;
+  }>({});
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    const newErrors: typeof errors = {};
+
+    if (!email.trim()) {
+      newErrors.email = "Email is required";
+    } else {
+      // Basic email format validation
+      const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      if (!emailPattern.test(email.trim())) {
+        newErrors.email = "Please enter a valid email address";
+      }
+    }
+
+    if (Object.keys(newErrors).length > 0) {
+      setErrors(newErrors);
+      return;
+    }
+
     setIsLoading(true);
 
     try {
@@ -73,7 +94,7 @@ export default function ForgotPassword() {
               <Button 
                 variant="outline" 
                 onClick={() => setLocation("/login")}
-                className="w-full"
+                className="w-full cursor-pointer"
                 data-testid="button-back-to-login"
               >
                 <ArrowLeft className="mr-2 h-4 w-4" />
@@ -112,15 +133,21 @@ export default function ForgotPassword() {
                   type="email"
                   placeholder="you@example.com"
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  required
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    if (errors.email) setErrors({ ...errors, email: undefined });
+                  }}
                   disabled={isLoading}
                   data-testid="input-email"
+                  className={errors.email ? "border-red-500 focus-visible:ring-red-500" : ""}
                 />
+                {errors.email && (
+                  <p className="mt-1 text-xs text-red-500">{errors.email}</p>
+                )}
               </div>
               <Button 
                 type="submit" 
-                className="w-full" 
+                className="w-full cursor-pointer" 
                 disabled={isLoading}
                 data-testid="button-submit"
               >
@@ -141,7 +168,7 @@ export default function ForgotPassword() {
           <Button
             variant="link"
             onClick={() => setLocation("/login")}
-            className="text-sm"
+            className="text-sm cursor-pointer"
             data-testid="link-back-to-login"
           >
             <ArrowLeft className="mr-2 h-4 w-4" />
