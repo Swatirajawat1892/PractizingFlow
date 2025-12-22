@@ -7,6 +7,7 @@ import { serveStatic } from "./static";
 import { setupVite } from "./vite";
 import { connectDB } from "./sqldb";
 import { prisma } from "./prisma";
+import { buildPasswordResetEmail, buildTemporaryPasswordEmail, sendEmail } from "./email";
 import type { ChargesReportData, PZ_User } from "@prisma/client";
 
 // Ensure BigInt values from SQL Server (e.g. Id bigint) can be safely JSON-serialized
@@ -67,8 +68,8 @@ function mapUserRecord(user: PZ_User & { PZ_UserRole?: { PZ_Role?: { RoleName: s
 
   return {
     id: String(user.Id),
-    // Frontend treats this as "email", but in our system it's really the username
-    email: user.UserName,
+    // Prefer real email (if present) for display; auth still uses UserName.
+    email: (user as any).Email ?? user.UserName,
     firstName: user.FirstName,
     lastName: user.LastName,
     role,
@@ -241,6 +242,46 @@ async function requireAdmin(req: Request, res: Response): Promise<AuthUser | nul
   return user;
 }
 
+// --- Debug / Preview (Admin only) ---
+// View email templates in the browser without sending.
+// Example:
+//   GET /api/debug/email/preview?kind=temporary&userName=testuser&password=Temp123!&loginUrl=http://localhost:4000/login
+//   GET /api/debug/email/preview?kind=reset&resetLink=http://localhost:4000/reset-password?token=abc
+app.get("/api/debug/email/preview", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
+
+  const kind = typeof req.query.kind === "string" ? req.query.kind : "temporary";
+  const format = typeof req.query.format === "string" ? req.query.format : "html";
+
+  if (kind === "reset") {
+    const resetLink =
+      (typeof req.query.resetLink === "string" && req.query.resetLink) ||
+      "http://localhost:4000/reset-password?token=example";
+    const userName = typeof req.query.userName === "string" ? req.query.userName : undefined;
+    const built = buildPasswordResetEmail(resetLink, userName);
+
+    if (format === "json") return res.json(built);
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    return res.send(built.html);
+  }
+
+  const previewUserName = typeof req.query.userName === "string" ? req.query.userName : "testuser";
+  const password = typeof req.query.password === "string" ? req.query.password : "TempPassw0rd!234";
+  const loginUrl =
+    (typeof req.query.loginUrl === "string" && req.query.loginUrl) || "http://localhost:4000/login";
+
+  const built = buildTemporaryPasswordEmail({
+    userName: previewUserName,
+    temporaryPassword: password,
+    loginUrl,
+  });
+
+  if (format === "json") return res.json(built);
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  return res.send(built.html);
+});
+
 // Shape returned to the client for user-management pages
 function mapFullUser(
   user: PZ_User & {
@@ -262,7 +303,8 @@ function mapFullUser(
 
   return {
     id: String(user.Id),
-    email: user.UserName,
+    userName: user.UserName,
+    email: (user as any).Email ?? null,
     firstName: user.FirstName,
     lastName: user.LastName,
     role,
@@ -360,39 +402,77 @@ app.get("/api/users", async (req, res) => {
   const skip = (pageNum - 1) * limit;
 
   const where: any = {};
+  const and: any[] = [];
 
   // Text search across name, username, and department/position
   if (typeof search === "string" && search.trim() !== "") {
     const q = search.trim();
-    where.OR = [
-      { FirstName: { contains: q } },
-      { LastName: { contains: q } },
-      { UserName: { contains: q } },
-      {
-        ConfigPosition: {
-          PositionName: { contains: q },
+    and.push({
+      OR: [
+        { FirstName: { contains: q } },
+        { LastName: { contains: q } },
+        { UserName: { contains: q } },
+        { Email: { contains: q } },
+        {
+          ConfigPosition: {
+            PositionName: { contains: q },
+          },
         },
-      },
-    ];
+      ],
+    });
   }
 
   // Role filter (Admin / Analyst / Viewer)
   if (typeof role === "string" && role !== "" && role !== "all") {
-    if (role === "Admin") {
-      where.IsAdmin = true;
-    } else {
-      where.OR = [
-        ...(where.OR ?? []),
-        {
-          PZ_UserRole: {
-            some: {
-              PZ_Role: {
-                RoleName: role,
+    const roleName = role.trim();
+
+    if (roleName === "Admin") {
+      // Admin users may be marked via IsAdmin (legacy) or via PZ_UserRole -> PZ_Role.
+      and.push({
+        OR: [
+          { IsAdmin: true },
+          {
+            PZ_UserRole: {
+              some: {
+                PZ_Role: { RoleName: "Admin" },
               },
             },
           },
+        ],
+      });
+    } else if (roleName === "Viewer") {
+      // Viewer is the default role for legacy users (no PZ_UserRole row).
+      // Include: explicitly Viewer OR no role rows, and exclude legacy admins.
+      and.push({
+        IsAdmin: false,
+      });
+      and.push({
+        OR: [
+          {
+            PZ_UserRole: {
+              some: {
+                PZ_Role: { RoleName: "Viewer" },
+              },
+            },
+          },
+          {
+            PZ_UserRole: {
+              none: {},
+            },
+          },
+        ],
+      });
+    } else {
+      // e.g. Analyst: stored via PZ_UserRole.
+      // Exclude legacy admins so "Admin + Analyst" doesn't leak into Analyst filter.
+      and.push({ IsAdmin: false });
+      and.push({
+        PZ_UserRole: {
+          some: {
+            PZ_Role: { RoleName: roleName },
+          },
         },
-      ];
+      });
     }
   }
 
@@ -411,8 +491,12 @@ app.get("/api/users", async (req, res) => {
     }
 
     if (statusFilters.length > 0) {
-      where.AND = [...(where.AND ?? []), { OR: statusFilters }];
+      and.push({ OR: statusFilters });
     }
+  }
+
+  if (and.length > 0) {
+    where.AND = [...(where.AND ?? []), ...and];
   }
 
   try {
@@ -427,7 +511,7 @@ app.get("/api/users", async (req, res) => {
             },
           },
         },
-        orderBy: { Id: "asc" },
+        orderBy: { Id: "desc" },
         skip,
         take: limit,
       }),
@@ -455,8 +539,11 @@ app.post("/api/users", async (req, res) => {
   const admin = await requireAdmin(req, res);
   if (!admin) return;
 
-  const { email, firstName, lastName, role, department } = req.body ?? {};
+  const { userName, email, firstName, lastName, role, department } = req.body ?? {};
 
+  if (!userName || typeof userName !== "string") {
+    return res.status(400).json({ message: "User name is required" });
+  }
   if (!email || typeof email !== "string") {
     return res.status(400).json({ message: "Email is required" });
   }
@@ -471,12 +558,29 @@ app.post("/api/users", async (req, res) => {
     const practiceId = await getDefaultPracticeId();
     const positionId = await getOrCreatePositionId(department);
 
+    const normalizedUserName = userName.trim();
     const normalizedEmail = email.trim();
+
+    if (normalizedUserName.length > 15) {
+      return res.status(400).json({ message: "User name must be 15 characters or less" });
+    }
+    if (!normalizedEmail.includes("@")) {
+      return res.status(400).json({ message: "Please enter a valid email address" });
+    }
+
+    const existing = await prisma.pZ_User.findFirst({
+      where: { UserName: normalizedUserName },
+    });
+    if (existing) {
+      return res.status(409).json({ message: "User name already exists" });
+    }
+
     const tempPassword = generateStrongPassword(16);
     const created = await prisma.pZ_User.create({
       data: {
         PracticeId: practiceId,
-        UserName: normalizedEmail,
+        UserName: normalizedUserName,
+        Email: normalizedEmail,
         FirstName: firstName.trim(),
         LastName: lastName.trim(),
         PositionId: positionId,
@@ -529,7 +633,36 @@ app.post("/api/users", async (req, res) => {
       },
     });
 
-    return res.status(201).json({ ...mapFullUser(refreshed!), temporaryPassword: tempPassword });
+    const baseUrl =
+      (typeof req.headers.origin === "string" && req.headers.origin) ||
+      `${req.protocol}://${req.get("host")}`;
+    const loginUrl = `${baseUrl}/login`;
+
+    const { html, text } = buildTemporaryPasswordEmail({
+      userName: normalizedUserName,
+      temporaryPassword: tempPassword,
+      loginUrl,
+    });
+
+    const emailResult = await sendEmail({
+      to: normalizedEmail,
+      subject: "Your DenialFlow temporary password",
+      html,
+      text,
+    });
+
+    const responsePayload: any = {
+      ...mapFullUser(refreshed!),
+      emailSent: emailResult.success,
+    };
+
+    // If email failed, include the temp password so the admin can deliver it securely.
+    if (!emailResult.success) {
+      responsePayload.temporaryPassword = tempPassword;
+      responsePayload.emailError = emailResult.error ?? "Failed to send email";
+    }
+
+    return res.status(201).json(responsePayload);
   } catch (err) {
     console.error("Error in POST /api/users:", err);
     return res.status(500).json({ message: "Failed to create user" });
@@ -546,7 +679,7 @@ app.put("/api/users/:id", async (req, res) => {
     return res.status(400).json({ message: "Invalid user id" });
   }
 
-  const { firstName, lastName, role, department, phone, notes } = req.body ?? {};
+  const { firstName, lastName, role, department, email, phone, notes } = req.body ?? {};
 
   if (!firstName || typeof firstName !== "string") {
     return res.status(400).json({ message: "First name is required" });
@@ -565,6 +698,14 @@ app.put("/api/users/:id", async (req, res) => {
       ModifiedBy: admin.email?.substring(0, 15) || "SYSTEM",
       ModifiedDate: new Date(),
     };
+
+    if (email && typeof email === "string") {
+      const normalizedEmail = email.trim();
+      if (!normalizedEmail.includes("@")) {
+        return res.status(400).json({ message: "Please enter a valid email address" });
+      }
+      data.Email = normalizedEmail;
+    }
 
     if (role && typeof role === "string") {
       const roleName = role.trim();
@@ -748,10 +889,28 @@ app.post("/api/users/:id/reset", async (req, res) => {
   }
 
   try {
+    const user = await prisma.pZ_User.findUnique({
+      where: { Id: id },
+      include: {
+        ConfigPosition: true,
+        PZ_UserRole: { include: { PZ_Role: true } },
+      },
+    });
+
+    if (!user) {
+      return res.status(404).json({ message: "User not found" });
+    }
+
+    const toEmail = ((user as any).Email as string | null) ?? null;
+    if (!toEmail) {
+      return res.status(400).json({ message: "User does not have an email address set" });
+    }
+
+    const tempPassword = generateStrongPassword(16);
     const updated = await prisma.pZ_User.update({
       where: { Id: id },
       data: {
-        UserPassword: null,
+        UserPassword: hashPassword(tempPassword),
         ModifiedBy: admin.email?.substring(0, 15) || "SYSTEM",
         ModifiedDate: new Date(),
       },
@@ -760,7 +919,35 @@ app.post("/api/users/:id/reset", async (req, res) => {
         PZ_UserRole: { include: { PZ_Role: true } },
       },
     });
-    return res.json(mapFullUser(updated));
+
+    const baseUrl =
+      (typeof req.headers.origin === "string" && req.headers.origin) ||
+      `${req.protocol}://${req.get("host")}`;
+    const loginUrl = `${baseUrl}/login`;
+
+    const { html, text } = buildTemporaryPasswordEmail({
+      userName: updated.UserName,
+      temporaryPassword: tempPassword,
+      loginUrl,
+    });
+
+    const emailResult = await sendEmail({
+      to: toEmail,
+      subject: "Your DenialFlow temporary password",
+      html,
+      text,
+    });
+
+    const payload: any = {
+      ...mapFullUser(updated),
+      emailSent: emailResult.success,
+    };
+    if (!emailResult.success) {
+      payload.temporaryPassword = tempPassword;
+      payload.emailError = emailResult.error ?? "Failed to send email";
+    }
+
+    return res.json(payload);
   } catch (err) {
     console.error("Error in POST /api/users/:id/reset:", err);
     return res.status(500).json({ message: "Failed to reset user" });

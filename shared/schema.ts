@@ -18,9 +18,7 @@ export interface ApiKey {
   [key: string]: any;
 }
 
-export interface ApiKeyScope {
-  [key: string]: any;
-}
+export type ApiKeyScope = "read_only" | "read_write" | "admin";
 
 // Denial rules and CARC/RARC reference data.
 export interface DenialRule {

@@ -164,10 +164,20 @@ export default function UsersPage() {
       const res = await apiRequest("POST", "/api/users", userData);
       return res.json();
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/users"] });
       setIsAddDialogOpen(false);
-      toast({ title: "User created successfully" });
+      if (data?.emailSent === false) {
+        toast({
+          title: "User created, but email failed",
+          description: data?.temporaryPassword
+            ? `Temporary password: ${data.temporaryPassword}`
+            : (data?.emailError || "Failed to send email"),
+          variant: "destructive",
+        });
+      } else {
+        toast({ title: "User created successfully" });
+      }
     },
     onError: (error: Error) => {
       toast({ title: "Failed to create user", description: error.message, variant: "destructive" });
@@ -239,9 +249,19 @@ export default function UsersPage() {
       const res = await apiRequest("POST", `/api/users/${id}/reset`);
       return res.json();
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/users"] });
-      toast({ title: "User reset successfully" });
+      if (data?.emailSent === false) {
+        toast({
+          title: "User reset, but email failed",
+          description: data?.temporaryPassword
+            ? `Temporary password: ${data.temporaryPassword}`
+            : (data?.emailError || "Failed to send email"),
+          variant: "destructive",
+        });
+      } else {
+        toast({ title: "User reset successfully" });
+      }
     },
     onError: (error: Error) => {
       toast({ title: "Failed to reset user", description: error.message, variant: "destructive" });
@@ -310,13 +330,13 @@ export default function UsersPage() {
 
   const getUserName = (user: User) => {
     const name = [user.firstName, user.lastName].filter(Boolean).join(" ");
-    return name || user.email || "User";
+    return name || user.email || user.userName || "User";
   };
 
   const getUserInitials = (user: User) => {
     const first = user.firstName?.[0] || "";
     const last = user.lastName?.[0] || "";
-    return (first + last).toUpperCase() || user.email?.[0]?.toUpperCase() || "U";
+    return (first + last).toUpperCase() || user.email?.[0]?.toUpperCase() || user.userName?.[0]?.toUpperCase() || "U";
   };
 
   const getStatusBadge = (user: User) => {
@@ -490,7 +510,7 @@ export default function UsersPage() {
                         </Avatar>
                         <div className="flex flex-col">
                           <span className="font-medium text-sm">{getUserName(user)}</span>
-                          <span className="text-xs text-muted-foreground">{user.email}</span>
+                          <span className="text-xs text-muted-foreground">{user.email || user.userName}</span>
                         </div>
                       </div>
                     </TableCell>
@@ -784,6 +804,7 @@ function AddUserDialog({
   isLoading: boolean;
 }) {
   const [formData, setFormData] = useState({
+    userName: "",
     email: "",
     firstName: "",
     lastName: "",
@@ -794,6 +815,7 @@ function AddUserDialog({
   });
 
   const [errors, setErrors] = useState<{
+    userName?: string;
     email?: string;
     firstName?: string;
     lastName?: string;
@@ -803,8 +825,16 @@ function AddUserDialog({
     e.preventDefault();
     const newErrors: typeof errors = {};
 
+    if (!formData.userName.trim()) {
+      newErrors.userName = "User name is required";
+    } else if (formData.userName.trim().length > 15) {
+      newErrors.userName = "User name must be 15 characters or less";
+    }
+
     if (!formData.email.trim()) {
-      newErrors.email = "Username is required";
+      newErrors.email = "Email is required";
+    } else if (!formData.email.includes("@")) {
+      newErrors.email = "Please enter a valid email address";
     }
     if (!formData.firstName.trim()) {
       newErrors.firstName = "First name is required";
@@ -824,6 +854,7 @@ function AddUserDialog({
 
   const resetForm = () => {
     setFormData({
+      userName: "",
       email: "",
       firstName: "",
       lastName: "",
@@ -848,17 +879,34 @@ function AddUserDialog({
         <DialogHeader>
           <DialogTitle>Add New User</DialogTitle>
           <DialogDescription>
-            Create a new user account. They will be able to sign in using their email.
+            Create a new user account. They will be able to sign in using their user name.
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} noValidate>
           <div className="grid gap-4 py-4">
             <div className="grid gap-2">
-              <Label htmlFor="email">Username *</Label>
+              <Label htmlFor="userName">User Name *</Label>
+              <Input
+                id="userName"
+                type="text"
+                placeholder="username (max 15 chars)"
+                value={formData.userName}
+                onChange={(e) => {
+                  setFormData({ ...formData, userName: e.target.value });
+                  if (errors.userName) setErrors({ ...errors, userName: undefined });
+                }}
+                data-testid="input-add-username"
+              />
+              {errors.userName && (
+                <p className="mt-1 text-xs text-red-500">{errors.userName}</p>
+              )}
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="email">Email *</Label>
               <Input
                 id="email"
-                type="text"
-                placeholder="username"
+                type="email"
+                placeholder="name@company.com"
                 value={formData.email}
                 onChange={(e) => {
                   setFormData({ ...formData, email: e.target.value });
@@ -981,6 +1029,7 @@ function EditUserDialog({
   isAdmin: boolean;
 }) {
   const [formData, setFormData] = useState({
+    email: "",
     firstName: "",
     lastName: "",
     role: "Viewer",
@@ -990,6 +1039,7 @@ function EditUserDialog({
   });
 
   const [errors, setErrors] = useState<{
+    email?: string;
     firstName?: string;
     lastName?: string;
   }>({});
@@ -998,6 +1048,7 @@ function EditUserDialog({
   useEffect(() => {
     if (user && open) {
       setFormData({
+        email: user.email || "",
         firstName: user.firstName || "",
         lastName: user.lastName || "",
         role: user.role || "Viewer",
@@ -1013,6 +1064,11 @@ function EditUserDialog({
     e.preventDefault();
     const newErrors: typeof errors = {};
 
+    if (!formData.email.trim()) {
+      newErrors.email = "Email is required";
+    } else if (!formData.email.includes("@")) {
+      newErrors.email = "Please enter a valid email address";
+    }
     if (!formData.firstName.trim()) {
       newErrors.firstName = "First name is required";
     }
@@ -1032,6 +1088,7 @@ function EditUserDialog({
     onOpenChange(false);
     setErrors({});
     setFormData({
+      email: "",
       firstName: "",
       lastName: "",
       role: "Viewer",
@@ -1052,6 +1109,22 @@ function EditUserDialog({
         </DialogHeader>
         <form onSubmit={handleSubmit} noValidate>
           <div className="grid gap-4 py-4">
+            <div className="grid gap-2">
+              <Label htmlFor="edit-email">Email</Label>
+              <Input
+                id="edit-email"
+                type="email"
+                value={formData.email}
+                onChange={(e) => {
+                  setFormData({ ...formData, email: e.target.value });
+                  if (errors.email) setErrors({ ...errors, email: undefined });
+                }}
+                data-testid="input-edit-email"
+              />
+              {errors.email && (
+                <p className="mt-1 text-xs text-red-500">{errors.email}</p>
+              )}
+            </div>
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
                 <Label htmlFor="edit-firstName">First Name</Label>

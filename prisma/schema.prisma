@@ -5,7 +5,6 @@ generator client {
 datasource db {
   provider = "sqlserver"
   url      = env("DATABASE_URL")
-  // url = "sqlserver://DESKTOP-3IMK2OM:1433;database=PI_DEMO_CLINIC;user={testdb};password={StrongPassw0rd!123};encrypt=true;trustServerCertificate=true"
 }
 
 model ActionCategory {
@@ -5422,6 +5421,7 @@ model PZ_User {
   UId                   String         @default(dbgenerated("newid()"), map: "DF_PUser_UId") @db.UniqueIdentifier
   PracticeId            Int
   UserName              String         @db.VarChar(15)
+  Email                 String?        @db.VarChar(254)
   LastName              String         @db.VarChar(30)
   FirstName             String         @db.VarChar(30)
   PositionId            Int            @db.SmallInt
