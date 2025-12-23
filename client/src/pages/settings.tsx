@@ -14,6 +14,7 @@ import { Bell, Lock, User, Bot, CheckCircle2, XCircle, Loader2, Key, AlertTriang
 import { toast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/useAuth";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { usePermissions } from "@/hooks/usePermissions";
 
 const LLM_PROVIDERS = [
   { value: 'openai', label: 'OpenAI', models: ['gpt-4o', 'gpt-4o-mini', 'gpt-4-turbo', 'gpt-3.5-turbo'] },
@@ -28,6 +29,7 @@ Focus on practical actions that billing staff can take, including required docum
 export default function SettingsPage() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
+  const { isViewer, isAnalyst } = usePermissions();
 
   // Password visibility toggles
   const [showCurrentPassword, setShowCurrentPassword] = useState(false);
@@ -224,9 +226,18 @@ export default function SettingsPage() {
       <Tabs defaultValue="general" className="space-y-4">
         <TabsList>
           <TabsTrigger value="general" className="gap-2 cursor-pointer" data-testid="tab-general"><User className="h-4 w-4" /> General</TabsTrigger>
-          <TabsTrigger value="llm" className="gap-2 cursor-pointer" data-testid="tab-llm"><Bot className="h-4 w-4" /> LLM Integration</TabsTrigger>
+
+          {
+            !isViewer && (
+              <TabsTrigger value="llm" className="gap-2 cursor-pointer" data-testid="tab-llm"><Bot className="h-4 w-4" /> LLM Integration</TabsTrigger>
+            )
+          }
           <TabsTrigger value="security" className="gap-2 cursor-pointer" data-testid="tab-security"><Lock className="h-4 w-4" /> Security</TabsTrigger>
-          <TabsTrigger value="notifications" className="gap-2 cursor-pointer" data-testid="tab-notifications"><Bell className="h-4 w-4" /> Notifications</TabsTrigger>
+          {
+            !isViewer && !isAnalyst && (
+              <TabsTrigger value="notifications" className="gap-2 cursor-pointer" data-testid="tab-notifications"><Bell className="h-4 w-4" /> Notifications</TabsTrigger>
+            )
+          }
         </TabsList>
 
         <TabsContent value="general" className="space-y-4">
@@ -422,6 +433,7 @@ export default function SettingsPage() {
                   onClick={handleTestConnection}
                   disabled={testLlmMutation.isPending}
                   data-testid="button-test-connection"
+                  className="cursor-pointer"
                 >
                   {testLlmMutation.isPending ? (
                     <>
@@ -436,6 +448,7 @@ export default function SettingsPage() {
                   onClick={handleSaveLlm}
                   disabled={saveLlmMutation.isPending}
                   data-testid="button-save-llm"
+                  className="cursor-pointer"
                 >
                   {saveLlmMutation.isPending ? (
                     <>

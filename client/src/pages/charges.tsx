@@ -43,6 +43,7 @@ import {
 } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 import { EditChargeDialog } from "@/components/charges/EditChargeDialog";
+import { usePermissions } from "@/hooks/usePermissions";
 
 const ITEMS_PER_PAGE_OPTIONS = [10, 25, 50, 100];
 
@@ -55,6 +56,7 @@ interface ChargesListResponse {
 }
 
 export default function ChargesPage() {
+  const { isViewer } = usePermissions();
   const [, navigate] = useLocation();
   const [searchTerm, setSearchTerm] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
@@ -268,6 +270,8 @@ export default function ChargesPage() {
             <RefreshCw className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`} />
             Refresh
           </Button>
+          {
+            !isViewer && (
           <Button
             variant="outline"
             size="sm"
@@ -282,6 +286,8 @@ export default function ChargesPage() {
             )}
             {isExporting ? "Exporting..." : "Export"}
           </Button>
+          )
+          }
         </div>
       </div>
 
@@ -403,12 +409,14 @@ export default function ChargesPage() {
                               <Eye className="mr-2 h-4 w-4" />
                               View Details
                             </DropdownMenuItem>
+                            {!isViewer && (
                             <DropdownMenuItem className="cursor-pointer" onClick={() => handleAction("Edit", r.Id)}>
-                              <FileEdit className="mr-2 h-4 w-4 cursor-pointer" />
-                              Edit Record
-                            </DropdownMenuItem>
+                                <FileEdit className="mr-2 h-4 w-4 cursor-pointer" />
+                                Edit Record
+                              </DropdownMenuItem>
+                            )}
                             <DropdownMenuSeparator />
-                            {r.Denial === "Yes" && (
+                            {r.Denial === "Yes" && !isViewer && (
                               <DropdownMenuItem className="cursor-pointer" onClick={() => handleAction("Resubmit Appeal", r.Id)}>
                                 <Send className="mr-2 h-4 w-4 cursor-pointer" />
                                 Resubmit Appeal

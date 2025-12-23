@@ -29,6 +29,7 @@ import {
 import { useState } from "react";
 import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
 import { useAuth } from "@/hooks/useAuth";
+import { usePermissions } from "@/hooks/usePermissions";
 
 interface SidebarProps {
   className?: string;
@@ -36,6 +37,7 @@ interface SidebarProps {
 
 function SidebarContent({ className }: SidebarProps) {
   const [location] = useLocation();
+  const { canAccessRoute } = usePermissions();
   
   const navItems = [
     { href: "/", icon: LayoutDashboard, label: "Dashboard" },
@@ -58,29 +60,38 @@ function SidebarContent({ className }: SidebarProps) {
       </div>
       
       <div className="flex-1 py-6 px-4 space-y-1">
-        {navItems.map((item) => {
-          const isActive = location === item.href;
-          return (
-            <Link key={item.href} href={item.href}>
-              <div className={cn(
-                "flex items-center gap-3 px-3 py-2.5 rounded-md text-sm font-medium transition-all duration-200 cursor-pointer",
-                isActive 
-                  ? "bg-sidebar-primary text-sidebar-primary-foreground shadow-sm" 
-                  : "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-              )}>
-                <item.icon className={cn("h-4 w-4", isActive ? "text-current" : "text-muted-foreground")} />
-                {item.label}
-              </div>
-            </Link>
-          );
-        })}
+        {navItems
+          .filter((item) => canAccessRoute(item.href))
+          .map((item) => {
+            const isActive = location === item.href;
+            return (
+              <Link key={item.href} href={item.href}>
+                <div
+                  className={cn(
+                    "flex items-center gap-3 px-3 py-2.5 rounded-md text-sm font-medium transition-all duration-200 cursor-pointer",
+                    isActive
+                      ? "bg-sidebar-primary text-sidebar-primary-foreground shadow-sm"
+                      : "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+                  )}
+                >
+                  <item.icon
+                    className={cn(
+                      "h-4 w-4",
+                      isActive ? "text-current" : "text-muted-foreground"
+                    )}
+                  />
+                  {item.label}
+                </div>
+              </Link>
+            );
+          })}
       </div>
 
       <div className="p-4 border-t border-sidebar-border">
         <div className="rounded-lg bg-sidebar-accent/50 p-4">
           <p className="text-xs font-medium text-foreground">Pro Plan</p>
           <p className="text-xs text-muted-foreground mt-1 mb-3">Your team has 5 seats left.</p>
-          <Button variant="outline" size="sm" className="w-full text-xs h-7">Upgrade</Button>
+          <Button variant="outline" size="sm" className="w-full text-xs h-7 cursor-pointer">Upgrade</Button>
         </div>
       </div>
     </div>
@@ -90,6 +101,7 @@ function SidebarContent({ className }: SidebarProps) {
 export function AppLayout({ children }: { children: React.ReactNode }) {
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const { user, logout } = useAuth();
+  const { canAccessRoute } = usePermissions();
 
   const getUserInitials = () => {
     if (!user) return "U";
@@ -166,11 +178,13 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                   </div>
                 </DropdownMenuLabel>
                 <DropdownMenuSeparator />
-                <DropdownMenuItem asChild className="cursor-pointer">
-                  <Link href="/settings">
-                    <span className="w-full cursor-pointer">Settings</span>
-                  </Link>
-                </DropdownMenuItem>
+                {canAccessRoute("/settings") && (
+                  <DropdownMenuItem asChild className="cursor-pointer">
+                    <Link href="/settings">
+                      <span className="w-full cursor-pointer">Settings</span>
+                    </Link>
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuSeparator />
                 <DropdownMenuItem className="text-destructive cursor-pointer" onClick={handleLogout}>
                   <LogOut className="mr-2 h-4 w-4" />

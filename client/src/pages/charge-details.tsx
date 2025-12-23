@@ -57,6 +57,7 @@ import {
 } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { toast } from "@/hooks/use-toast";
+import { usePermissions } from "@/hooks/usePermissions";
 
 function DetailRow({ label, value, className = "" }: { label: string; value: React.ReactNode; className?: string }) {
   return (
@@ -114,6 +115,7 @@ type ChargeNoteRecord = {
 };
 
 export default function ChargeDetailsPage() {
+  const { isViewer } = usePermissions();
   const [, params] = useRoute("/charges/:id");
   const chargeId = params?.id;
   const queryClient = useQueryClient();
@@ -537,7 +539,7 @@ export default function ChargeDetailsPage() {
             </Button>
             <Button
               onClick={handleEditSubmit}
-              disabled={updateChargeMutation.isPending}
+              disabled={updateChargeMutation.isPending || isViewer}
               data-testid="button-save-edit"
             >
               {updateChargeMutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
@@ -731,16 +733,21 @@ export default function ChargeDetailsPage() {
             <Printer className="h-4 w-4" />
             Print
           </Button>
-          <Button variant="outline" size="sm" onClick={openEditDialog} className="gap-2 cursor-pointer" data-testid="button-edit">
-            <FileEdit className="h-4 w-4" />
-            Edit
-          </Button>
-          {isDenied && (
-            <Button size="sm" onClick={() => handleAction("Resubmit Appeal")} className="gap-2 cursor-pointer" data-testid="button-resubmit">
-              <Send className="h-4 w-4" />
-              Resubmit Appeal
-            </Button>
-          )}
+          {
+            !isViewer && (
+              <>
+                <Button variant="outline" size="sm" onClick={openEditDialog} className="gap-2 cursor-pointer" data-testid="button-edit">
+                  <FileEdit className="h-4 w-4" />
+                  Edit
+                </Button>
+                {isDenied && (
+                  <Button size="sm" onClick={() => handleAction("Resubmit Appeal")} className="gap-2 cursor-pointer" data-testid="button-resubmit">
+                    <Send className="h-4 w-4" />
+                    Resubmit Appeal
+                  </Button>
+                )}
+              </>)
+          }
         </div>
       </div>
 
@@ -1427,19 +1434,22 @@ export default function ChargeDetailsPage() {
                     View and update charge notes and comments
                   </CardDescription>
                 </div>
-                <Button
-                  size="sm"
-                  className="gap-1 cursor-pointer"
-                  onClick={() => {
-                    setEditingNoteId(null);
-                    setNoteFormData({ chargeNote: "", noteCategoryName: "" });
-                    setNoteDialogOpen(true);
-                  }}
-                  data-testid="button-add-note"
-                >
-                  <MessageSquare className="h-3 w-3" />
-                  Add Note
-                </Button>
+                {
+                  !isViewer &&
+                  <Button
+                    size="sm"
+                    className="gap-1 cursor-pointer"
+                    onClick={() => {
+                      setEditingNoteId(null);
+                      setNoteFormData({ chargeNote: "", noteCategoryName: "" });
+                      setNoteDialogOpen(true);
+                    }}
+                    data-testid="button-add-note"
+                  >
+                    <MessageSquare className="h-3 w-3" />
+                    Add Note
+                  </Button>
+                }
               </CardHeader>
               <CardContent className="space-y-6">
                 {/* Existing Notes Table */}
@@ -1497,37 +1507,44 @@ export default function ChargeDetailsPage() {
                               <td className="px-3 py-2 align-top text-xs text-muted-foreground">
                                 {n.ModifiedDate ? new Date(n.ModifiedDate).toLocaleString() : "-"}
                               </td>
-                              <td className="px-3 py-2 align-top text-right space-x-1">
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  className="h-7 px-2 text-xs cursor-pointer"
-                                  onClick={() => {
-                                    setEditingNoteId(n.Id);
-                                    setNoteFormData({
-                                      chargeNote: n.Note,
-                                      noteCategoryName: n.NoteCategoryName || "",
-                                    });
-                                    setNoteDialogOpen(true);
-                                  }}
-                                  data-testid={`button-edit-note-${n.Id}`}
-                                >
-                                  <FileEdit className="h-3 w-3 mr-1" />
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  className="h-7 px-2 text-xs text-red-600 hover:text-red-700 cursor-pointer"
-                                  onClick={() => {
-                                    setNoteToDeleteId(n.Id);
-                                    setDeleteDialogOpen(true);
-                                  }}
-                                  disabled={deleteNoteMutation.isPending}
-                                  data-testid={`button-delete-note-${n.Id}`}
-                                >
-                                  <Trash2 className="h-3 w-3 mr-1" />
-                                </Button>
-                              </td>
+                              {
+                                !isViewer ?
+                                  <td className="px-3 py-2 align-top text-right space-x-1">
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      className="h-7 px-2 text-xs cursor-pointer"
+                                      onClick={() => {
+                                        setEditingNoteId(n.Id);
+                                        setNoteFormData({
+                                          chargeNote: n.Note,
+                                          noteCategoryName: n.NoteCategoryName || "",
+                                        });
+                                        setNoteDialogOpen(true);
+                                      }}
+                                      data-testid={`button-edit-note-${n.Id}`}
+                                    >
+                                      <FileEdit className="h-3 w-3 mr-1" />
+                                    </Button>
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      className="h-7 px-2 text-xs text-red-600 hover:text-red-700 cursor-pointer"
+                                      onClick={() => {
+                                        setNoteToDeleteId(n.Id);
+                                        setDeleteDialogOpen(true);
+                                      }}
+                                      disabled={deleteNoteMutation.isPending}
+                                      data-testid={`button-delete-note-${n.Id}`}
+                                    >
+                                      <Trash2 className="h-3 w-3 mr-1" />
+                                    </Button>
+                                  </td>
+                                  : <td className="px-3 py-2 align-top text-right space-x-1">
+                                    <span className="text-xs text-muted-foreground">
+                                      <span className="font-medium">Don't have permissions</span>
+                                    </span>
+                                  </td>}
                             </tr>
                           ))}
                         </tbody>

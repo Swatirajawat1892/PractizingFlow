@@ -4,6 +4,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import NotFound from "@/pages/not-found";
+import NoPermission from "@/pages/no-permission";
 import Dashboard from "@/pages/dashboard";
 import ChargesPage from "@/pages/charges";
 import ChargeDetailsPage from "@/pages/charge-details";
@@ -18,10 +19,29 @@ import ForgotPassword from "@/pages/forgot-password";
 import ResetPassword from "@/pages/reset-password";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { useAuth } from "@/hooks/useAuth";
+import { usePermissions } from "@/hooks/usePermissions";
 import Register from "@/pages/register";
 import ForceChangePassword from "@/pages/force-change-password";
 
 const PUBLIC_ROUTES = ["/login", "/forgot-password", "/reset-password", "/register"];
+
+interface ProtectedRouteProps {
+  path: string;
+  component: React.ComponentType<any>;
+}
+
+function ProtectedRoute({ path, component: Component }: ProtectedRouteProps) {
+  const { canAccessRoute } = usePermissions();
+
+  return (
+    <Route
+      path={path}
+      component={() =>
+        canAccessRoute(path) ? <Component /> : <NoPermission />
+      }
+    />
+  );
+}
 
 function Router() {
   const { isAuthenticated, isLoading, user } = useAuth();
@@ -62,15 +82,15 @@ function Router() {
   return (
     <AppLayout>
       <Switch>
-        <Route path="/" component={Dashboard} />
-        <Route path="/charges" component={ChargesPage} />
-        <Route path="/charges/:id" component={ChargeDetailsPage} />
-        <Route path="/denials" component={DenialsPage} />
-        <Route path="/ai-assistant" component={AIDenialAssistant} />
-        <Route path="/carc-rarc" component={CarcRarcPage} />
-        <Route path="/denial-rules" component={DenialRulesPage} />
-        <Route path="/users" component={UsersPage} />
-        <Route path="/settings" component={SettingsPage} />
+        <ProtectedRoute path="/" component={Dashboard} />
+        <ProtectedRoute path="/charges" component={ChargesPage} />
+        <ProtectedRoute path="/charges/:id" component={ChargeDetailsPage} />
+        <ProtectedRoute path="/denials" component={DenialsPage} />
+        <ProtectedRoute path="/ai-assistant" component={AIDenialAssistant} />
+        <ProtectedRoute path="/carc-rarc" component={CarcRarcPage} />
+        <ProtectedRoute path="/denial-rules" component={DenialRulesPage} />
+        <ProtectedRoute path="/users" component={UsersPage} />
+        <ProtectedRoute path="/settings" component={SettingsPage} />
         <Route component={NotFound} />
       </Switch>
     </AppLayout>
