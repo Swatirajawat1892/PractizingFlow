@@ -1214,7 +1214,7 @@ app.post("/api/auth/forgot-password", async (req, res) => {
 
     // Keep only the most recent reset token for this user
     await prisma.pZ_UserAuthentication.deleteMany({ where: { UserId: user.Id } });
-    
+
     try {
       const authRecord = await prisma.pZ_UserAuthentication.create({
         data: {
@@ -1277,7 +1277,7 @@ app.post("/api/auth/validate-reset-token", async (req, res) => {
     // Use raw SQL by default - Prisma has issues with SQL Server Text fields
     // SQL Server Text fields require special handling
     let record: any = null;
-    
+
     try {
       // Try parameterized query first (safest)
       const rawResults = await prisma.$queryRaw<any[]>`
@@ -1287,7 +1287,7 @@ app.post("/api/auth/validate-reset-token", async (req, res) => {
           AND ExpiryDateTime IS NOT NULL
           AND ExpiryDateTime > ${now}
       `;
-      
+
       if (rawResults && rawResults.length > 0) {
         record = {
           Id: rawResults[0].Id,
@@ -1303,14 +1303,14 @@ app.post("/api/auth/validate-reset-token", async (req, res) => {
           Expires: record.ExpiryDateTime?.toISOString(),
         });
       }
-      
+
       // Debug: Check all records with this token (expired or not) for logging
       const allRecords = await prisma.$queryRaw<any[]>`
         SELECT Id, UserId, Token, SmallToken, ExpiryDateTime, CreatedDateTime
         FROM dbo.PZ_UserAuthentication
         WHERE CAST(Token AS NVARCHAR(MAX)) = CAST(${token} AS NVARCHAR(MAX))
       `;
-      
+
     } catch (rawErr: any) {
       console.error(`[validate-reset-token] Raw SQL query error:`, rawErr);
       // Fallback to Prisma (might not work but worth trying)
@@ -1376,7 +1376,7 @@ app.post("/api/auth/reset-password", async (req, res) => {
         AND ExpiryDateTime IS NOT NULL
         AND ExpiryDateTime > ${now}
     `;
-    
+
     let record: any = null;
     if (rawResults && rawResults.length > 0) {
       record = {
@@ -1388,7 +1388,7 @@ app.post("/api/auth/reset-password", async (req, res) => {
         CreatedDateTime: rawResults[0].CreatedDateTime ? new Date(rawResults[0].CreatedDateTime) : null,
       };
     }
-    
+
     // Fallback to Prisma if raw SQL fails
     if (!record) {
       try {
@@ -4122,6 +4122,46 @@ function toFiniteNumber(value: unknown, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+function normalizeGoogleModelName(model: unknown, fallback: string): string {
+  const raw = typeof model === "string" ? model.trim() : "";
+  if (!raw) return fallback;
+  // Google model list responses often return "models/<name>".
+  // Our URL already includes ".../models/${name}" so strip to avoid "models/models/...".
+  const stripped = raw.startsWith("models/") ? raw.slice("models/".length) : raw;
+  return stripped.trim() || fallback;
+}
+
+function assertGoogleSupportsGenerateContent(modelName: string): void {
+  const m = modelName.toLowerCase();
+  // Embedding models do not support generateContent (they support embedContent/embedText).
+  if (m.includes("embedding") || m.includes("embed")) {
+    throw new Error(
+      `Google model "${modelName}" does not support generateContent. Choose a generative model like "gemini-1.5-flash" or "gemini-2.5-pro".`,
+    );
+  }
+  // AQA uses generateAnswer, not generateContent.
+  if (m === "aqa") {
+    throw new Error(
+      `Google model "${modelName}" does not support generateContent. Choose a generative model like "gemini-1.5-flash" or "gemini-2.5-pro".`,
+    );
+  }
+}
+
+function parseRetryAfterSecondsFromMessage(message: string): number | null {
+  if (!message) return null;
+  // Example: "Please retry in 17.078064305s."
+  const m = message.match(/retry in\s+([0-9]+(?:\.[0-9]+)?)s/i);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n >= 0 ? Math.ceil(n) : null;
+}
+
+function maskApiKeyForLogs(key: string): string {
+  const k = (key ?? "").trim();
+  if (k.length <= 8) return "***";
+  return `${k.slice(0, 4)}…${k.slice(-4)}`;
+}
+
 async function getActiveLlmSettings(): Promise<LlmSettings> {
   await ensureLlmSettingsTableExists();
 
@@ -4158,10 +4198,10 @@ type CreateLlmCacheInput = {
   isPreferred?: boolean;
 };
 
-async function getLlmCache(carcCode: string, rarcCode: string) {
+async function getLlmCache(carcCode: string, rarcCode: string, llmModel: string) {
   await ensureCarcRarcLlmCacheTableExists();
   return prisma.carcRarcLlmCache.findFirst({
-    where: { CarcCode: carcCode, RarcCode: rarcCode },
+    where: { CarcCode: carcCode, RarcCode: rarcCode, LlmModel: llmModel },
     orderBy: [{ IsPreferred: "desc" }, { UsageCount: "desc" }, { CachedDate: "desc" }],
   });
 }
@@ -4225,13 +4265,81 @@ app.get("/api/settings/llm", async (req, res) => {
 
   try {
     const settings = await getActiveLlmSettings();
+
+    const apiKeys = {
+      openai: Boolean(process.env.LLM_API_KEY && process.env.LLM_API_KEY.trim() !== ""),
+      anthropic: Boolean(process.env.ANTHROPIC_API_KEY && process.env.ANTHROPIC_API_KEY.trim() !== ""),
+      google: Boolean(process.env.GOOGLE_API_KEY && process.env.GOOGLE_API_KEY.trim() !== ""),
+    };
+
+    const apiKeyConfigured =
+      settings.provider === "openai"
+        ? apiKeys.openai
+        : settings.provider === "anthropic"
+          ? apiKeys.anthropic
+          : settings.provider === "google"
+            ? apiKeys.google
+            : false;
+
     return res.json({
-      apiKeyConfigured: Boolean(process.env.LLM_API_KEY && process.env.LLM_API_KEY.trim() !== ""),
+      apiKeyConfigured,
+      apiKeys,
       settings,
     });
   } catch (err: any) {
     console.error("Error in GET /api/settings/llm:", err);
     return res.status(500).json({ message: err?.message || "Failed to load LLM settings" });
+  }
+});
+
+// Dynamically list Google Gemini models available for generateContent in the configured project.
+// This calls Google's ListModels endpoint and filters to models that support generateContent.
+app.get("/api/settings/llm/google-models", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  try {
+    const apiKey = process.env.GOOGLE_API_KEY;
+    if (!apiKey || apiKey.trim() === "") {
+      return res.status(400).json({
+        message: "GOOGLE_API_KEY is not configured on the server.",
+      });
+    }
+
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`,
+      { method: "GET" },
+    );
+
+    if (!resp.ok) {
+      let details = "";
+      try {
+        const errorData = await resp.json();
+        details =
+          errorData?.error?.message ||
+          errorData?.message ||
+          JSON.stringify(errorData);
+      } catch {
+        // ignore parse errors
+      }
+      return res.status(502).json({
+        message: `Google AI ListModels error: ${details || resp.statusText}`,
+      });
+    }
+
+    const data = await resp.json();
+    const models: any[] = Array.isArray(data?.models) ? data.models : [];
+    const generateModels = models
+      .filter((m) => Array.isArray(m?.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+      .map((m) => normalizeGoogleModelName(m?.name, ""))
+      .filter((name) => !!name);
+
+    // De-dupe + stable sort
+    const unique = Array.from(new Set(generateModels)).sort((a, b) => a.localeCompare(b));
+    return res.json({ models: unique });
+  } catch (err: any) {
+    console.error("Error in GET /api/settings/llm/google-models:", err);
+    return res.status(500).json({ message: err?.message || "Failed to load Google models" });
   }
 });
 
@@ -4272,45 +4380,119 @@ app.post("/api/settings/llm/test", async (req, res) => {
   if (!user) return;
 
   try {
-    const apiKey = process.env.LLM_API_KEY;
-    if (!apiKey || apiKey.trim() === "") {
-      return res.json({
-        success: false,
-        message: "LLM_API_KEY is not configured on the server.",
-      });
-    }
-
     const settings = await getActiveLlmSettings();
-    if (settings.provider !== "openai") {
+    const prompt = settings.systemPrompt || "You are a helpful assistant.";
+    let fetchResponse: Awaited<ReturnType<typeof fetch>>;
+    let errorPrefix = "";
+
+    if (settings.provider === "openai") {
+      const apiKey = process.env.LLM_API_KEY;
+      if (!apiKey || apiKey.trim() === "") {
+        return res.json({
+          success: false,
+          message: "LLM_API_KEY is not configured on the server.",
+        });
+      }
+
+      fetchResponse = await fetch("https://api.openai.com/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: settings.model,
+          messages: [
+            { role: "system", content: prompt },
+            { role: "user", content: "Reply with: OK" },
+          ],
+          temperature: settings.temperature,
+          max_tokens: Math.min(32, settings.maxTokens),
+        }),
+      });
+      errorPrefix = "OpenAI";
+    } else if (settings.provider === "anthropic") {
+      const apiKey = process.env.ANTHROPIC_API_KEY;
+      if (!apiKey || apiKey.trim() === "") {
+        return res.json({
+          success: false,
+          message: "ANTHROPIC_API_KEY is not configured on the server.",
+        });
+      }
+
+      fetchResponse = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: {
+          "x-api-key": apiKey,
+          "anthropic-version": "2023-06-01",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: settings.model || "claude-3-haiku-20240307",
+          max_tokens: Math.min(32, settings.maxTokens),
+          temperature: settings.temperature,
+          system: prompt,
+          messages: [
+            {
+              role: "user",
+              content: [{ type: "text", text: "Reply with: OK" }],
+            },
+          ],
+        }),
+      });
+      errorPrefix = "Anthropic";
+    } else if (settings.provider === "google") {
+      const apiKey = process.env.GOOGLE_API_KEY;
+      if (!apiKey || apiKey.trim() === "") {
+        return res.json({
+          success: false,
+          message: "GOOGLE_API_KEY is not configured on the server.",
+        });
+      }
+
+      const googleModel = normalizeGoogleModelName(settings.model, "gemini-1.5-flash");
+      try {
+        assertGoogleSupportsGenerateContent(googleModel);
+      } catch (e: any) {
+        return res.json({ success: false, message: e?.message || "Invalid Google model" });
+      }
+
+      console.log("[llm-test] provider=google", {
+        model: googleModel,
+        apiKey: maskApiKeyForLogs(apiKey),
+      });
+
+      fetchResponse = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${googleModel}:generateContent?key=${apiKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: "user",
+                parts: [{ text: `${prompt}\n\nReply with: OK` }],
+              },
+            ],
+            generationConfig: {
+              temperature: settings.temperature,
+              maxOutputTokens: Math.min(32, settings.maxTokens),
+            },
+          }),
+        },
+      );
+      errorPrefix = "Google AI";
+    } else {
       return res.json({
         success: false,
-        message: `Provider '${settings.provider}' is not supported yet. Configure 'openai' to test.`,
+        message: `Unsupported provider: ${settings.provider}`,
       });
     }
 
-    const prompt = settings.systemPrompt || "You are a helpful assistant.";
-
-    const response = await fetch("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: settings.model,
-        messages: [
-          { role: "system", content: prompt },
-          { role: "user", content: "Reply with: OK" },
-        ],
-        temperature: settings.temperature,
-        max_tokens: Math.min(32, settings.maxTokens),
-      }),
-    });
-
-    if (!response.ok) {
+    if (!fetchResponse.ok) {
       let details = "";
       try {
-        const errorData = await response.json();
+        const errorData = await fetchResponse.json();
         details =
           errorData?.error?.message ||
           errorData?.message ||
@@ -4320,7 +4502,7 @@ app.post("/api/settings/llm/test", async (req, res) => {
       }
       return res.json({
         success: false,
-        message: `OpenAI test failed: ${details || response.statusText}`,
+        message: `${errorPrefix} test failed: ${details || fetchResponse.statusText}`,
       });
     }
 
@@ -4331,7 +4513,7 @@ app.post("/api/settings/llm/test", async (req, res) => {
   }
 });
 
-// Generate AI recommendations for a denial using configured LLM (OpenAI only for now)
+// Generate AI recommendations for a denial using configured LLM (OpenAI, Anthropic, or Google)
 app.post("/api/llm/generate-actions", async (req, res) => {
   const user = await requireAuth(req, res);
   if (!user) return;
@@ -4366,23 +4548,50 @@ app.post("/api/llm/generate-actions", async (req, res) => {
 
     const shouldSkipCache = skipCache === true;
 
-    const apiKey = process.env.LLM_API_KEY;
-    if (!apiKey || apiKey.trim() === "") {
-      return res.status(400).json({
-        message: "LLM API key not configured. Please add LLM_API_KEY to environment secrets.",
-      });
-    }
+    const openaiApiKey = process.env.LLM_API_KEY;
+    const googleApiKey = process.env.GOOGLE_API_KEY;
+    const anthropicApiKey = process.env.ANTHROPIC_API_KEY;
 
     const settings = await getActiveLlmSettings();
-    if (settings.provider !== "openai") {
-      return res.status(400).json({
-        message: `Provider '${settings.provider}' is not supported for generate-actions yet. Configure 'openai'.`,
-      });
+
+    let providerApiKey: string;
+    if (settings.provider === "openai") {
+      if (!openaiApiKey || openaiApiKey.trim() === "") {
+        return res.status(400).json({
+          message: "LLM API key not configured. Please add LLM_API_KEY to environment secrets.",
+        });
+      }
+      providerApiKey = openaiApiKey;
+    } else if (settings.provider === "google") {
+      if (!googleApiKey || googleApiKey.trim() === "") {
+        return res.status(400).json({
+          message: "Google AI API key not configured. Please add GOOGLE_API_KEY to environment secrets.",
+        });
+      }
+      providerApiKey = googleApiKey;
+    } else if (settings.provider === "anthropic") {
+      if (!anthropicApiKey || anthropicApiKey.trim() === "") {
+        return res.status(400).json({
+          message: "Anthropic API key not configured. Please add ANTHROPIC_API_KEY to environment secrets.",
+        });
+      }
+      providerApiKey = anthropicApiKey;
+    } else {
+      return res.status(400).json({ message: `Unsupported provider: ${settings.provider}` });
     }
 
-    // Check for existing cached response (unless skipCache is true)
+    const requestedModelLabel =
+      settings.provider === "openai"
+        ? `openai/${settings.model || "gpt-4o-mini"}`
+        : settings.provider === "anthropic"
+          ? `anthropic/${settings.model || "claude-3-haiku-20240307"}`
+          : settings.provider === "google"
+            ? `google/${normalizeGoogleModelName(settings.model, "gemini-1.5-flash")}`
+            : `unknown/${settings.model || "unknown"}`;
+
+    // Check for existing cached response for this provider/model (unless skipCache is true)
     if (!shouldSkipCache) {
-      const existingCache = await getLlmCache(carcCode, rarcCode);
+      const existingCache = await getLlmCache(carcCode, rarcCode, requestedModelLabel);
       if (existingCache) {
         await updateLlmCacheUsage(existingCache.Id);
         return res.json({
@@ -4444,41 +4653,161 @@ Please provide:
 Format your response as clear, organized sections.`;
 
     const startTime = Date.now();
+    let llmResponse: string;
+    let tokenUsage: number | undefined;
+    let modelLabel: string = requestedModelLabel;
 
-    const response = await fetch("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: settings.model || "gpt-4o-mini",
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
-        temperature: Number.isFinite(Number(settings.temperature)) ? settings.temperature : 0.7,
-        max_tokens: settings.maxTokens || 1000,
-      }),
-    });
-
-    if (!response.ok) {
-      let details = "";
-      try {
-        const errorData = await response.json();
-        details =
-          errorData?.error?.message ||
-          errorData?.message ||
-          JSON.stringify(errorData);
-      } catch {
-        // ignore parse errors
+    // Call the appropriate LLM API based on provider
+    if (settings.provider === "openai") {
+      const fetchResponse = await fetch("https://api.openai.com/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${providerApiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: settings.model || "gpt-4o-mini",
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPrompt },
+          ],
+          temperature: Number.isFinite(Number(settings.temperature)) ? settings.temperature : 0.7,
+          max_tokens: settings.maxTokens || 1000,
+        }),
+      });
+      console.log("openai fetchResponse", fetchResponse);
+      if (!fetchResponse.ok) {
+        let details = "";
+        try {
+          const errorData = await fetchResponse.json();
+          details =
+            errorData?.error?.message ||
+            errorData?.message ||
+            JSON.stringify(errorData);
+        } catch {
+          // ignore parse errors
+        }
+        throw new Error(`OpenAI API error: ${details || fetchResponse.statusText}`);
       }
-      throw new Error(`OpenAI API error: ${details || response.statusText}`);
+
+      const data = await fetchResponse.json();
+      llmResponse = data?.choices?.[0]?.message?.content ?? "";
+      tokenUsage = data?.usage?.total_tokens;
+      modelLabel = `openai/${settings.model || "gpt-4o-mini"}`;
+    } else if (settings.provider === "anthropic") {
+      const fetchResponse = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: {
+          "x-api-key": providerApiKey,
+          "anthropic-version": "2023-06-01",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: settings.model || "claude-3-haiku-20240307",
+          max_tokens: settings.maxTokens || 1000,
+          temperature: Number.isFinite(Number(settings.temperature)) ? settings.temperature : 0.7,
+          system: systemPrompt,
+          messages: [
+            {
+              role: "user",
+              content: [{ type: "text", text: userPrompt }],
+            },
+          ],
+        }),
+      });
+      console.log("anthropic fetchResponse", fetchResponse);
+      if (!fetchResponse.ok) {
+        let details = "";
+        try {
+          const errorData = await fetchResponse.json();
+          details =
+            errorData?.error?.message ||
+            errorData?.message ||
+            JSON.stringify(errorData);
+        } catch {
+          // ignore parse errors
+        }
+        throw new Error(`Anthropic API error: ${details || fetchResponse.statusText}`);
+      }
+
+      const data = await fetchResponse.json();
+      llmResponse = data?.content?.[0]?.text ?? "";
+      tokenUsage = data?.usage
+        ? (data.usage.input_tokens || 0) + (data.usage.output_tokens || 0)
+        : undefined;
+      modelLabel = `anthropic/${settings.model || "claude-3-haiku-20240307"}`;
+    } else if (settings.provider === "google") {
+      const googleModel = normalizeGoogleModelName(settings.model, "gemini-1.5-flash");
+      assertGoogleSupportsGenerateContent(googleModel);
+      console.log("[generate-actions] provider=google", {
+        model: googleModel,
+        apiKey: maskApiKeyForLogs(providerApiKey),
+      });
+      const fetchResponse = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${googleModel}:generateContent?key=${providerApiKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: "user",
+                parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }],
+              },
+            ],
+            generationConfig: {
+              temperature: Number.isFinite(Number(settings.temperature)) ? settings.temperature : 0.7,
+              maxOutputTokens: settings.maxTokens || 1000,
+            },
+          }),
+        },
+      );
+      console.log("google fetchResponse", fetchResponse);
+      if (!fetchResponse.ok) {
+        let details = "";
+        let statusCode = fetchResponse.status;
+        try {
+          const errorData = await fetchResponse.json();
+          details =
+            errorData?.error?.message ||
+            errorData?.message ||
+            JSON.stringify(errorData);
+        } catch {
+          // ignore parse errors
+        }
+        // If we're rate-limited / quota-limited, return a 429 with Retry-After so the client can react.
+        const maybeRetryAfter = parseRetryAfterSecondsFromMessage(details);
+        if (statusCode === 429 || /quota exceeded|rate limit|too many requests/i.test(details)) {
+          if (maybeRetryAfter !== null) res.setHeader("Retry-After", String(maybeRetryAfter));
+          return res.status(429).json({
+            message:
+              `Google AI API rate limit/quota exceeded. ` +
+              `Check billing/quota in Google AI Studio / GCP. ` +
+              `${details || fetchResponse.statusText}`,
+            retryAfterSeconds: maybeRetryAfter ?? undefined,
+            provider: "google",
+            model: `google/${googleModel}`,
+          });
+        }
+
+        // Other non-OK Google errors: bubble up as 502 to distinguish upstream failures from our server errors.
+        return res.status(502).json({
+          message: `Google AI API error: ${details || fetchResponse.statusText}`,
+          provider: "google",
+          model: `google/${googleModel}`,
+          statusCode,
+        });
+      }
+
+      const data = await fetchResponse.json();
+      llmResponse = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+      // Google doesn't always return token usage in the same format
+      tokenUsage = data?.usageMetadata?.totalTokenCount;
+      modelLabel = `google/${googleModel}`;
+    } else {
+      throw new Error(`Unknown LLM provider: ${settings.provider}`);
     }
 
-    const data = await response.json();
-    const llmResponse: string = data?.choices?.[0]?.message?.content ?? "";
-    const tokenUsage: number | undefined = data?.usage?.total_tokens;
     const responseTimeMs = Date.now() - startTime;
 
     const responseHash = crypto
@@ -4489,7 +4818,7 @@ Format your response as clear, organized sections.`;
     await createLlmCache({
       carcCode,
       rarcCode,
-      llmModel: `openai/${settings.model || "gpt-4o-mini"}`,
+      llmModel: modelLabel,
       llmResponse,
       responseHash,
       tokenUsage: typeof tokenUsage === "number" ? tokenUsage : null,
@@ -4500,7 +4829,7 @@ Format your response as clear, organized sections.`;
     return res.json({
       response: llmResponse,
       cached: false,
-      model: `openai/${settings.model || "gpt-4o-mini"}`,
+      model: modelLabel,
       responseTimeMs,
     });
   } catch (error: any) {

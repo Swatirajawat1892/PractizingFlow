@@ -18,8 +18,14 @@ import { usePermissions } from "@/hooks/usePermissions";
 
 const LLM_PROVIDERS = [
   { value: 'openai', label: 'OpenAI', models: ['gpt-4o', 'gpt-4o-mini', 'gpt-4-turbo', 'gpt-3.5-turbo'] },
-  { value: 'anthropic', label: 'Anthropic', models: ['claude-3-5-sonnet-20241022', 'claude-3-opus-20240229', 'claude-3-haiku-20240307'] },
-  { value: 'google', label: 'Google AI', models: ['gemini-1.5-pro', 'gemini-1.5-flash', 'gemini-1.0-pro'] },
+  { value: 'anthropic', label: 'Anthropic', models: ['claude-3-5-sonnet-20241022', 'claude-3-5-sonnet-20240620', 'claude-3-haiku-20240307'] },
+  {
+    value: 'google', label: 'Google AI', models: [
+      'gemini-1.5-flash',
+      'gemini-2.5-flash',
+      'gemini-2.0-flash-lite',
+    ]
+  },
 ];
 
 const DEFAULT_SYSTEM_PROMPT = `You are a medical billing specialist assistant helping healthcare organizations resolve claim denials. 
@@ -59,16 +65,31 @@ export default function SettingsPage() {
     },
   });
 
-  // Update local state when settings are loaded
+  // Fetch Google models dynamically (so users don't save a model their API key can't access)
+  const { data: googleModelsData } = useQuery({
+    queryKey: ['/api/settings/llm/google-models'],
+    enabled: llmProvider === 'google',
+    staleTime: 5 * 60 * 1000,
+    queryFn: async () => {
+      const res = await fetch('/api/settings/llm/google-models', { credentials: 'include' });
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(text || 'Failed to fetch Google models');
+      }
+      return res.json();
+    },
+  });
+
+  const googleModels: string[] = Array.isArray(googleModelsData?.models) ? googleModelsData.models.filter(Boolean) : [];
+
+  // If we have a dynamic Google model list, keep the selected model valid.
   useEffect(() => {
-    if (llmData?.settings) {
-      setLlmProvider(llmData.settings.provider || 'openai');
-      setLlmModel(llmData.settings.model || 'gpt-4o-mini');
-      setTemperature([parseFloat(llmData.settings.temperature) || 0.7]);
-      setMaxTokens(llmData.settings.maxTokens || 1000);
-      setSystemPrompt(llmData.settings.systemPrompt || DEFAULT_SYSTEM_PROMPT);
+    if (llmProvider !== 'google') return;
+    if (googleModels.length === 0) return;
+    if (!googleModels.includes(llmModel)) {
+      setLlmModel(googleModels[0]);
     }
-  }, [llmData]);
+  }, [llmProvider, googleModelsData, llmModel]);
 
   // Save LLM settings mutation
   const saveLlmMutation = useMutation({
@@ -131,8 +152,9 @@ export default function SettingsPage() {
     testLlmMutation.mutate();
   };
 
-  // Get available models for selected provider
-  const availableModels = LLM_PROVIDERS.find(p => p.value === llmProvider)?.models || [];
+  // Get available models for selected provider (Google is dynamic when possible)
+  const staticModels = LLM_PROVIDERS.find(p => p.value === llmProvider)?.models || [];
+  const availableModels = llmProvider === 'google' && googleModels.length > 0 ? googleModels : staticModels;
 
   // Reset model when provider changes
   const handleProviderChange = (newProvider: string) => {
@@ -282,7 +304,7 @@ export default function SettingsPage() {
                   <Input id="role" defaultValue={user?.role || "Viewer"} disabled className="bg-muted" />
                 </div>
               </div>
-              
+
               <p className="text-sm text-muted-foreground">
                 Your profile information is managed by your authentication provider and cannot be edited here.
               </p>
@@ -301,12 +323,28 @@ export default function SettingsPage() {
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-6">
-              {/* API Key Status */}
-              <Alert variant={llmData?.apiKeyConfigured ? "default" : "destructive"}>
+              {(() => {
+                const keyName =
+                  llmProvider === 'openai'
+                    ? 'LLM_API_KEY'
+                    : llmProvider === 'anthropic'
+                      ? 'ANTHROPIC_API_KEY'
+                      : 'GOOGLE_API_KEY';
+
+                const apiKeys = llmData?.apiKeys;
+                const configured =
+                  llmProvider === 'openai'
+                    ? Boolean(apiKeys?.openai)
+                    : llmProvider === 'anthropic'
+                      ? Boolean(apiKeys?.anthropic)
+                      : Boolean(apiKeys?.google);
+
+                return (
+                  <Alert variant={configured ? "default" : "destructive"}>
                 <Key className="h-4 w-4" />
                 <AlertTitle>API Key Status</AlertTitle>
                 <AlertDescription>
-                  {llmData?.apiKeyConfigured ? (
+                  {configured ? (
                     <span className="flex items-center gap-2">
                       <CheckCircle2 className="h-4 w-4 text-green-500" />
                       API key is configured in environment secrets.
@@ -315,7 +353,7 @@ export default function SettingsPage() {
                     <span className="flex flex-col gap-2">
                       <span className="flex items-center gap-2">
                         <AlertTriangle className="h-4 w-4" />
-                        No API key configured. Add <code className="bg-muted px-1 rounded">LLM_API_KEY</code> to your environment secrets.
+                        No API key configured. Add <code className="bg-muted px-1 rounded">{keyName}</code> to your environment secrets.
                       </span>
                       <span className="text-sm text-muted-foreground">
                         Go to Secrets tab in your Replit project settings to add the API key securely.
@@ -323,8 +361,10 @@ export default function SettingsPage() {
                     </span>
                   )}
                 </AlertDescription>
-              </Alert>
-                  
+                  </Alert>
+                );
+              })()}
+
               {/* Provider Selection */}
               <div className="grid gap-4 md:grid-cols-2">
                 <div className="space-y-2">
@@ -335,7 +375,7 @@ export default function SettingsPage() {
                     </SelectTrigger>
                     <SelectContent>
                       {LLM_PROVIDERS.map(provider => (
-                        <SelectItem disabled={provider.value !== 'openai'} key={provider.value} value={provider.value} className="cursor-pointer">
+                        <SelectItem key={provider.value} value={provider.value} className="cursor-pointer">
                           {provider.label}
                         </SelectItem>
                       ))}

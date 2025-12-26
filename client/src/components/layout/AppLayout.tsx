@@ -87,13 +87,13 @@ function SidebarContent({ className }: SidebarProps) {
           })}
       </div>
 
-      <div className="p-4 border-t border-sidebar-border">
+      {/* <div className="p-4 border-t border-sidebar-border">
         <div className="rounded-lg bg-sidebar-accent/50 p-4">
           <p className="text-xs font-medium text-foreground">Pro Plan</p>
           <p className="text-xs text-muted-foreground mt-1 mb-3">Your team has 5 seats left.</p>
           <Button variant="outline" size="sm" className="w-full text-xs h-7 cursor-pointer">Upgrade</Button>
         </div>
-      </div>
+      </div> */}
     </div>
   );
 }
@@ -147,13 +147,13 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                 </Button>
               </SheetTrigger>
             </Sheet>
-            <div className="relative w-64 hidden md:block">
+            {/* <div className="relative w-64 hidden md:block">
               <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
               <input 
                 className="w-full bg-secondary/50 rounded-md pl-9 pr-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all"
                 placeholder="Global search..."
               />
-            </div>
+            </div> */}
           </div>
 
           <div className="flex items-center gap-4">
