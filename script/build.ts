@@ -46,8 +46,18 @@ async function buildAll() {
     entryPoints: ["server/index.ts"],
     platform: "node",
     bundle: true,
-    format: "cjs",
-    outfile: "dist/index.cjs",
+    format: "esm",
+    outfile: "dist/index.js",
+    banner: {
+      js: `
+  import { createRequire } from "module";
+  import { fileURLToPath } from "url";
+  import path from "path";
+  const require = createRequire(import.meta.url);
+  const __filename = fileURLToPath(import.meta.url);
+  const __dirname = path.dirname(__filename);
+  `.trim(),
+    },
     define: {
       "process.env.NODE_ENV": '"production"',
     },
@@ -55,6 +65,8 @@ async function buildAll() {
     external: externals,
     logLevel: "info",
   });
+  
+  
 }
 
 buildAll().catch((err) => {
