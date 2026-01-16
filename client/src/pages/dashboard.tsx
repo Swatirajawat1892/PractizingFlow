@@ -3,12 +3,21 @@ import type { ChargeReportData } from "@shared/schema";
 import { StatsCard } from "@/components/dashboard/StatsCard";
 import { DenialCharts } from "@/components/dashboard/DenialCharts";
 import { DenialTable } from "@/components/dashboard/DenialTable";
+import { NoPaymentCharts } from "@/components/dashboard/NoPaymentCharts";
 import { Activity, DollarSign, FileWarning, TrendingUp } from "lucide-react";
 
 export default function Dashboard() {
+  const { data: patientResponsibilityData } = useQuery<{
+    data: ChargeReportData[];
+  }>({
+    queryKey: ["/api/nopaymentsduebypatient"]    
+  });
+
   const { data = [], isLoading } = useQuery<ChargeReportData[]>({
     queryKey: ["/api/charges"],
   });
+
+  
 
   // Calculate stats
   // API now returns raw Prisma / SQL-style keys (e.g. ChargeAmount, DenialAmount, Denial)
@@ -89,6 +98,11 @@ export default function Dashboard() {
         </div>
 
         <DenialCharts data={data} />
+
+        <NoPaymentCharts 
+          data={patientResponsibilityData?.data || []} 
+          header="Patient Responsibility - Monthly Trend" 
+        />
 
         <DenialTable data={data} />
       </div>

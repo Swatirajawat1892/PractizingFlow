@@ -18,6 +18,7 @@ import {
   Bot
 } from "lucide-react";
 import { AiAssistantDialog } from "@/components/AiAssistantDialog";
+import { NoPaymentCharts } from "@/components/dashboard/NoPaymentCharts";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -151,6 +152,20 @@ export default function DenialsPage() {
     queryKey: ["/api/rarc"],
   });
 
+  
+
+  const { data: chargesData } = useQuery<{
+    data: ChargeReportData[];
+    total: number    
+  }>({
+    queryKey: ["/api/nopayments/search", appliedFilters, page],
+    queryFn: async () => {
+      const res = await fetch(`/api/nopayments/search?${buildQueryString(appliedFilters, page)}`, { credentials: "include" });
+      if (!res.ok) throw new Error("Failed to fetch denials");
+      return res.json();
+    },
+  });
+
   const handleApplyFilters = () => {
     setAppliedFilters({ ...filters });
     setPage(1);
@@ -271,6 +286,9 @@ export default function DenialsPage() {
           </CardContent>
         </Card>
       </div>
+
+      {/* No Payment Charts - Monthly breakdown */}
+      <NoPaymentCharts data={chargesData?.data || []} header="Monthly No-Payment Trend" />
 
       {/* Advanced Filters */}
       <Card>

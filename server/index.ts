@@ -1513,6 +1513,7 @@ const chargesListSelect = {
   ReasonCode1: true,
   ReasonCodeDescription: true,
   CreatedDate: true,
+  PaymentReceived:true
 };
 
 // Normalize user-entered CARC codes (e.g. "co-40", "CO40", "CO 40")
@@ -2462,6 +2463,52 @@ app.get("/api/charges", async (req, res) => {
   } catch (err) {
     console.error("Error in /api/charges:", err);
     return res.status(500).json({ message: "Failed to load charges" });
+  }
+});
+
+// Get charges where DueBy = Patient (no payment received, patient responsibility)
+app.get("/api/nopaymentsduebypatient", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  // Filter: Payment = 0, DueAmount > 0, DueBy = "Patient"
+  const where = {
+    Payment: 0,
+    DueAmount: { gt: 0 },
+    DueBy: "Patient"
+  } as any;
+
+  try {
+    const rows = await prisma.chargesReportData.findMany({
+      where,
+      orderBy: { DosDate: "desc" },
+      select: {
+        Id: true,
+        ClaimId: true,
+        PatientName: true,
+        InsuranceCompanyName: true,
+        PaymentReceived: true,
+        Payment:true,
+        DueBy:true,
+        DosDate: true,
+        DueAmount: true,
+        DenialAmount: true,
+        ChargeAmount: true,
+        ReasonCode1: true,
+        RemarkCode1: true,
+        Aging: true,
+        ClaimStatus: true,
+        CptCode: true,
+        Description: true,
+      },
+    });
+
+    return res.json({
+      data: rows,
+    });
+  } catch (err) {
+    console.error("Error in /api/nopaymentsduebypatient:", err);
+    return res.status(500).json({ message: "Failed to load patient responsibility data" });
   }
 });
 
@@ -3833,6 +3880,80 @@ app.get("/api/denials/summary", async (req, res) => {
     return res.status(500).json({ message: "Failed to load denials summary" });
   }
 });
+
+// Paginated denials search for the workbench table
+app.get("/api/nopayments/search", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const { page, pageSize } = req.query;
+
+  // Base filters + only denied claims
+  const where = {
+    ...buildDenialsBaseWhere(req.query),
+    Payment: 0,
+    DueAmount: { gt: 0 },
+    DueBy:"PRIMARY"
+  } as any;
+
+  try {
+    const tStart = Date.now();
+
+    const findStart = Date.now();
+    const rows = await prisma.chargesReportData.findMany({
+      where,      
+      orderBy: { DosDate: "desc" },
+      // Only select columns actually used by the Denials table + AI dialog
+      select: {
+        Id: true,
+        ClaimId: true,
+        PatientName: true,
+        InsuranceCompanyName: true,
+        PaymentReceived:true,
+        DosDate: true,
+        DenialAmount: true,
+        ReasonCode1: true,
+        RemarkCode1: true,
+        Aging: true,
+        ClaimStatus: true,
+        // Fields needed by AI assistant
+        CptCode: true,
+        Description: true,
+        ICD1: true,
+        ICD2: true,
+        ICD3: true,
+        ICD4: true,
+        Mod1: true,
+        Mod2: true,
+        POS: true,
+        ChargeAmount: true,
+        DueAmount: true,
+      },
+    });
+    const findDuration = Date.now() - findStart;
+
+    const countStart = Date.now();
+    const total = await prisma.chargesReportData.count({ where });
+    const countDuration = Date.now() - countStart;
+
+    const totalDuration = Date.now() - tStart;
+
+    log(
+      `GET /api/nppayments/search: findMany=${findDuration}ms, count=${countDuration}ms, total=${totalDuration}ms`,
+      "denials",
+    );
+
+    return res.json({
+      data: rows,
+      total      
+    });
+  } catch (err) {
+    console.error("Error in /api/nppayments/search:", err);
+    return res.status(500).json({ message: "Failed to load denials" });
+  }
+});
+
+
 
 // Paginated denials search for the workbench table
 app.get("/api/denials/search", async (req, res) => {
