@@ -61,7 +61,7 @@ export default function ChargesPage() {
   const [searchTerm, setSearchTerm] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(10);
-  const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [statusFilter, setStatusFilter] = useState<string>("denied");
   const [isExporting, setIsExporting] = useState(false);
 
   const [selectedCharge, setSelectedCharge] = useState<ChargeReportData | null>(null);

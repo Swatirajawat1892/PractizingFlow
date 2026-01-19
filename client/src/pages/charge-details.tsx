@@ -1305,8 +1305,8 @@ export default function ChargeDetailsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-2 gap-4">
-                <DetailRow label="Provider ID" value={charge.PerformingProviderId} />
-                <DetailRow label="Provider Name" value={charge.PerformingProviderName} />
+                <DetailRow label="Provider ID" value={charge.PerforingProviderId} />
+                <DetailRow label="Provider Name" value={charge.PerforingProviderName} />
                 <DetailRow label="Provider UID" value={charge.PerformingProviderUId} />
                 <DetailRow label="Qualification" value={charge.PerformingQualification} />
                 <DetailRow label="Abbreviation" value={charge.PerformingProfessionalAbbreviation} />
