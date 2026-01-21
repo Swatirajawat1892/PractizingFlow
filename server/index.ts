@@ -1558,7 +1558,9 @@ function buildDenialsBaseWhere(query: any) {
     showPatientResponsibility,
   } = query ?? {};
 
-  const where: any = {};
+  const where: any = {
+    Deleted: "NO",
+  };
 
   // Date range on Date of Service
   if (typeof fromDate === "string" || typeof toDate === "string") {
@@ -1725,7 +1727,7 @@ async function getTopDenialReasons(limit: number = 10): Promise<TopDenialReason[
   const rows = await prisma.chargesReportData.groupBy({
     by: ["ReasonCode1", "ReasonCodeDescription"],
     where: {
-      Denial: "Yes",
+      Denial: "Yes",Deleted:"NO",
       ReasonCode1: { not: null, notIn: [""] },
     },
     _count: { Id: true },
@@ -1768,20 +1770,20 @@ async function getRecoveryPotential(): Promise<RecoveryPotential> {
 
   const [totalAgg, appealAgg, highAgg] = await prisma.$transaction([
     prisma.chargesReportData.aggregate({
-      where: { Denial: "Yes" },
+      where: { Denial: "Yes", Deleted:"NO" },
       _sum: { DenialAmount: true },
       _count: { _all: true },
     }),
     prisma.chargesReportData.aggregate({
       where: {
-        Denial: "Yes",
+        Denial: "Yes",Deleted:"NO",
         ReasonCode1: { not: null, notIn: [""] },
       },
       _sum: { DenialAmount: true },
     }),
     prisma.chargesReportData.aggregate({
       where: {
-        Denial: "Yes",
+        Denial: "Yes",Deleted:"NO",
         OR: highPriorityOr,
       },
       _sum: { DenialAmount: true },
@@ -1807,7 +1809,7 @@ async function getDenialsByProvider(limit: number = 10): Promise<ProviderDenialS
   const rows = await prisma.chargesReportData.groupBy({
     by: ["PerforingProviderName"],
     where: {
-      Denial: "Yes",
+      Denial: "Yes",Deleted:"NO",
       PerforingProviderName: { not: null, notIn: [""] },
     },
     _count: { Id: true },
@@ -1830,7 +1832,7 @@ async function getDenialsByCptCode(limit: number = 10): Promise<CptDenialStats[]
   const rows = await prisma.chargesReportData.groupBy({
     by: ["CptCode", "Description"],
     where: {
-      Denial: "Yes",
+      Denial: "Yes",Deleted:"NO",
       CptCode: { not: null, notIn: [""] },
     },
     _count: { Id: true },
@@ -1871,7 +1873,7 @@ async function getDenialsByPayer(limit: number = 10): Promise<PayerDenialStats[]
   const denied = await prisma.chargesReportData.groupBy({
     by: ["InsuranceCompanyName"],
     where: {
-      Denial: "Yes",
+      Denial: "Yes",Deleted:"NO",
       InsuranceCompanyName: { not: null, notIn: [""] },
     },
     _count: { Id: true },
@@ -1891,6 +1893,7 @@ async function getDenialsByPayer(limit: number = 10): Promise<PayerDenialStats[]
         by: ["InsuranceCompanyName"],
         where: {
           InsuranceCompanyName: { in: payerNames },
+          Deleted:"NO",
         },
         _count: { Id: true },
       });
@@ -1925,7 +1928,7 @@ async function getDenialsByFacility(limit: number = 10): Promise<FacilityDenialS
   const rows = await prisma.chargesReportData.groupBy({
     by: ["PerformingFacilityName"],
     where: {
-      Denial: "Yes",
+      Denial: "Yes",Deleted:"NO",
       PerformingFacilityName: { not: null, notIn: [""] },
     },
     _count: { Id: true },
@@ -1944,7 +1947,7 @@ async function getDenialsByFacility(limit: number = 10): Promise<FacilityDenialS
 async function getDenialsByAgingBucket(): Promise<AgingBucketStats[]> {
   const textRows = await prisma.chargesReportData.groupBy({
     by: ["AgingText"],
-    where: { Denial: "Yes", AgingText: { not: null, notIn: [""] } },
+    where: { Denial: "Yes",Deleted:"NO", AgingText: { not: null, notIn: [""] } },
     _count: { Id: true },
     _sum: { DenialAmount: true },
   });
@@ -1952,7 +1955,7 @@ async function getDenialsByAgingBucket(): Promise<AgingBucketStats[]> {
   const legacyRows = await prisma.chargesReportData.groupBy({
     by: ["Aging"],
     where: {
-      Denial: "Yes",
+      Denial: "Yes",Deleted:"NO",
       OR: [{ AgingText: null }, { AgingText: "" }],
       Aging: { not: null, notIn: [""] },
     },
@@ -1996,7 +1999,7 @@ async function getDenialsByRarcCode(limit: number = 10): Promise<RarcDenialStats
 
   const rows = await prisma.chargesReportData.groupBy({
     by: ["RemarkCode1", "Remark1Desc"],
-    where: { Denial: "Yes", RemarkCode1: { not: null, notIn: [""] } },
+    where: { Denial: "Yes",Deleted:"NO", RemarkCode1: { not: null, notIn: [""] } },
     _count: { Id: true },
     _sum: { DenialAmount: true },
     orderBy: { _count: { Id: "desc" } },
@@ -2084,7 +2087,7 @@ async function getDenialSamples(limit: number = 10): Promise<DenialSample[]> {
   const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 10;
 
   const rows = await prisma.chargesReportData.findMany({
-    where: { Denial: "Yes" },
+    where: { Denial: "Yes",Deleted:"NO" },
     select: {
       CptCode: true,
       ReasonCode1: true,
@@ -2231,7 +2234,7 @@ async function getCarcRarcLinksWithActions(): Promise<
     prisma.chargesReportData.groupBy({
       by: ["ReasonCode1", "RemarkCode1", "ReasonCodeDescription", "Remark1Desc"],
       where: {
-        Denial: "Yes",
+        Denial: "Yes",Deleted:"NO",
         ReasonCode1: { not: null },
       },
       orderBy: {
@@ -2391,7 +2394,7 @@ app.get("/api/charges", async (req, res) => {
     } else if (status === "paid") {
       where.Denial = "No";
     }
-
+    where.Deleted="NO";
     // Search filter on a few key columns
     if (typeof search === "string" && search.trim() !== "") {
       const q = search.trim();
@@ -2451,6 +2454,7 @@ app.get("/api/charges", async (req, res) => {
 
     // For now, return the most recent 500 records for UI analytics
     const records = await prisma.chargesReportData.findMany({
+      where: { Deleted: "NO" },
       select: chargesListSelect,
       take: 500,
       orderBy: { Id: "desc" },
@@ -2473,6 +2477,7 @@ app.get("/api/nopaymentsduebypatient", async (req, res) => {
 
   // Filter: Payment = 0, DueAmount > 0, DueBy = "Patient"
   const where = {
+    Deleted: "NO",
     Payment: 0,
     DueAmount: { gt: 0 },
     DueBy: "Patient"
@@ -2519,7 +2524,9 @@ app.get("/api/charges/export", async (req, res) => {
 
   const { search, status } = req.query;
 
-  const where: any = {};
+  const where: any = {
+    Deleted: "NO",
+  };
 
   // Status filter (denied vs paid)
   if (status === "denied") {
@@ -2807,7 +2814,7 @@ app.get("/api/payers", async (req, res) => {
 
     const rows = await prisma.chargesReportData.findMany({
       select: { InsuranceCompanyName: true },
-      where: { InsuranceCompanyName: { not: null } },
+      where: { Deleted: "NO", InsuranceCompanyName: { not: null } },
       distinct: ["InsuranceCompanyName"],
       orderBy: { InsuranceCompanyName: "asc" },
       take: 500,
@@ -3940,6 +3947,79 @@ app.get("/api/nopayments/search", async (req, res) => {
 
     log(
       `GET /api/nppayments/search: findMany=${findDuration}ms, count=${countDuration}ms, total=${totalDuration}ms`,
+      "denials",
+    );
+
+    return res.json({
+      data: rows,
+      total      
+    });
+  } catch (err) {
+    console.error("Error in /api/nppayments/search:", err);
+    return res.status(500).json({ message: "Failed to load denials" });
+  }
+});
+
+// Paginated denials search for the workbench table
+app.get("/api/nopaymentsposted/search", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const { page, pageSize } = req.query;
+
+  // Base filters + only denied claims
+  const where = {
+    ...buildDenialsBaseWhere(req.query),
+    Payment: 0,
+    DueAmount: { gt: 0 },
+    DueBy:"PRIMARY",
+    PaymentReceived:"No"
+  } as any;
+
+  try {
+    const tStart = Date.now();
+
+    const findStart = Date.now();
+    const rows = await prisma.chargesReportData.findMany({
+      where,      
+      orderBy: { DosDate: "desc" },
+      // Only select columns actually used by the Denials table + AI dialog
+      select: {
+        Id: true,
+        ClaimId: true,
+        PatientName: true,
+        InsuranceCompanyName: true,
+        PaymentReceived:true,
+        DosDate: true,
+        DenialAmount: true,
+        ReasonCode1: true,
+        RemarkCode1: true,
+        Aging: true,
+        ClaimStatus: true,
+        // Fields needed by AI assistant
+        CptCode: true,
+        Description: true,
+        ICD1: true,
+        ICD2: true,
+        ICD3: true,
+        ICD4: true,
+        Mod1: true,
+        Mod2: true,
+        POS: true,
+        ChargeAmount: true,
+        DueAmount: true,
+      },
+    });
+    const findDuration = Date.now() - findStart;
+
+    const countStart = Date.now();
+    const total = await prisma.chargesReportData.count({ where });
+    const countDuration = Date.now() - countStart;
+
+    const totalDuration = Date.now() - tStart;
+
+    log(
+      `GET /api/nopaymentsposted/search: findMany=${findDuration}ms, count=${countDuration}ms, total=${totalDuration}ms`,
       "denials",
     );
 

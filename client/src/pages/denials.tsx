@@ -67,10 +67,20 @@ interface DenialFilters {
   showPatientResponsibility: boolean;
 }
 
+// Default date range: last 1 year
+const getDefaultDateRange = () => {
+  const today = new Date();
+  const oneYearAgo = new Date();
+  oneYearAgo.setFullYear(today.getFullYear() - 1);
+  return { fromDate: oneYearAgo, toDate: today };
+};
+
+const defaultDates = getDefaultDateRange();
+
 const initialFilters: DenialFilters = {
   search: "",
-  fromDate: undefined,
-  toDate: undefined,
+  fromDate: defaultDates.fromDate,
+  toDate: defaultDates.toDate,
   payer: "",
   status: "",
   severity: "",
@@ -161,6 +171,18 @@ export default function DenialsPage() {
     queryKey: ["/api/nopayments/search", appliedFilters, page],
     queryFn: async () => {
       const res = await fetch(`/api/nopayments/search?${buildQueryString(appliedFilters, page)}`, { credentials: "include" });
+      if (!res.ok) throw new Error("Failed to fetch denials");
+      return res.json();
+    },
+  });
+
+  const { data: chargesNoPostedpayment } = useQuery<{
+    data: ChargeReportData[];
+    total: number    
+  }>({
+    queryKey: ["/api/nopaymentsposted/search", appliedFilters, page],
+    queryFn: async () => {
+      const res = await fetch(`/api/nopaymentsposted/search?${buildQueryString(appliedFilters, page)}`, { credentials: "include" });
       if (!res.ok) throw new Error("Failed to fetch denials");
       return res.json();
     },
@@ -288,7 +310,8 @@ export default function DenialsPage() {
       </div>
 
       {/* No Payment Charts - Monthly breakdown */}
-      <NoPaymentCharts data={chargesData?.data || []} header="Monthly No-Payment Trend" />
+      <NoPaymentCharts data={chargesData?.data || []} header="Monthly No-Payment Trend" cardDescription="No Payement Received OR Posted" />
+      <NoPaymentCharts data={chargesNoPostedpayment?.data || []} header="Monthly No-Payment Posted" cardDescription="No Payement Posted"/>
 
       {/* Advanced Filters */}
       <Card>

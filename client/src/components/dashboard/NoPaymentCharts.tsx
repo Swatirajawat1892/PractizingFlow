@@ -14,6 +14,7 @@ import type { ChargeReportData } from "@shared/schema";
 interface NoPaymentChartProps {
   data: ChargeReportData[];
   header: string;
+  cardDescription:string;
 }
 
 // Helper to format month from date
@@ -33,7 +34,7 @@ function getMonthSortKey(dateValue: any): number {
   return date.getFullYear() * 100 + date.getMonth();
 }
 
-export function NoPaymentCharts({ data, header }: NoPaymentChartProps) {
+export function NoPaymentCharts({ data, header, cardDescription }: NoPaymentChartProps) {
   // Use all data passed (already filtered by API)
   const noPaymentRecords = data;
 
@@ -65,7 +66,7 @@ export function NoPaymentCharts({ data, header }: NoPaymentChartProps) {
         <CardHeader>
           <CardTitle>{header}</CardTitle>
           <CardDescription>
-            Due amounts for patient responsibility claims, grouped by month.
+            {cardDescription}
           </CardDescription>
         </CardHeader>
         <CardContent className="pl-2">
