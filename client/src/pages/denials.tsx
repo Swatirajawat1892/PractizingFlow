@@ -109,7 +109,7 @@ export default function DenialsPage() {
     if (f.payer) params.set("payer", f.payer);
     if (f.status) params.set("status", f.status);
     if (f.severity) params.set("severity", f.severity);
-    if (f.carcCode) params.set("carcCode", f.carcCode);
+    if (f.carcCode) params.set("carcCode", f.carcCode.replace(/-/g, ""));
     if (f.rarcCode) params.set("rarcCode", f.rarcCode);
     params.set("showContractualAdjustments", String(f.showContractualAdjustments));
     params.set("showPatientResponsibility", String(f.showPatientResponsibility));
@@ -126,7 +126,7 @@ export default function DenialsPage() {
       if (appliedFilters.toDate) params.set("toDate", format(appliedFilters.toDate, "yyyy-MM-dd"));
       if (appliedFilters.payer) params.set("payer", appliedFilters.payer);
       if (appliedFilters.status) params.set("status", appliedFilters.status);
-      if (appliedFilters.carcCode) params.set("carcCode", appliedFilters.carcCode);
+      if (appliedFilters.carcCode) params.set("carcCode", appliedFilters.carcCode.replace(/-/g, ""));
       if (appliedFilters.rarcCode) params.set("rarcCode", appliedFilters.rarcCode);
       params.set("showContractualAdjustments", String(appliedFilters.showContractualAdjustments));
       params.set("showPatientResponsibility", String(appliedFilters.showPatientResponsibility));
@@ -310,8 +310,8 @@ export default function DenialsPage() {
       </div>
 
       {/* No Payment Charts - Monthly breakdown */}
-      <NoPaymentCharts data={chargesData?.data || []} header="Monthly No-Payment Trend" cardDescription="No Payement Received OR Posted" />
-      <NoPaymentCharts data={chargesNoPostedpayment?.data || []} header="Monthly No-Payment Posted" cardDescription="No Payement Posted"/>
+      <NoPaymentCharts data={chargesData?.data || []} header="Monthly Denial Trend" cardDescription="" />
+      <NoPaymentCharts data={chargesNoPostedpayment?.data || []} header="Monthly No-Payment Posted" cardDescription=""/>
 
       {/* Advanced Filters */}
       <Card>

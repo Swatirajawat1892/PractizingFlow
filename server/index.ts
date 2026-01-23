@@ -1513,7 +1513,8 @@ const chargesListSelect = {
   ReasonCode1: true,
   ReasonCodeDescription: true,
   CreatedDate: true,
-  PaymentReceived:true
+  PaymentReceived:true,
+  Payment:true
 };
 
 // Normalize user-entered CARC codes (e.g. "co-40", "CO40", "CO 40")
@@ -2452,16 +2453,21 @@ app.get("/api/charges", async (req, res) => {
   try {
     const tStart = Date.now();
 
-    // For now, return the most recent 500 records for UI analytics
+    // Get data for last 1 year based on DosDate
+    const oneYearAgo = new Date();
+    oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
+
     const records = await prisma.chargesReportData.findMany({
-      where: { Deleted: "NO" },
+      where: { 
+        Deleted: "NO",
+        DosDate: { gte: oneYearAgo }
+      },
       select: chargesListSelect,
-      take: 500,
-      orderBy: { Id: "desc" },
+      orderBy: { DosDate: "desc" },
     });
 
     const totalDuration = Date.now() - tStart;
-    log(`GET /api/charges dashboard: findMany=${totalDuration}ms`, "charges");
+    log(`GET /api/charges dashboard: findMany=${totalDuration}ms, records=${records.length}`, "charges");
 
     return res.json(records);
   } catch (err) {
@@ -2469,6 +2475,8 @@ app.get("/api/charges", async (req, res) => {
     return res.status(500).json({ message: "Failed to load charges" });
   }
 });
+
+
 
 // Get charges where DueBy = Patient (no payment received, patient responsibility)
 app.get("/api/nopaymentsduebypatient", async (req, res) => {
@@ -3899,6 +3907,7 @@ app.get("/api/nopayments/search", async (req, res) => {
   const where = {
     ...buildDenialsBaseWhere(req.query),
     Payment: 0,
+    Denial: "Yes",
     DueAmount: { gt: 0 },
     DueBy:"PRIMARY"
   } as any;
@@ -3973,7 +3982,8 @@ app.get("/api/nopaymentsposted/search", async (req, res) => {
     Payment: 0,
     DueAmount: { gt: 0 },
     DueBy:"PRIMARY",
-    PaymentReceived:"No"
+    PaymentReceived:"No",
+    Deleted:"NO"
   } as any;
 
   try {

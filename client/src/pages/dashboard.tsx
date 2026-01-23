@@ -25,6 +25,14 @@ export default function Dashboard() {
     (sum, item: ChargeReportData) => sum + Number((item as any).ChargeAmount ?? 0),
     0,
   );
+
+  // Calculate stats
+  // API now returns raw Prisma / SQL-style keys (e.g. ChargeAmount, DenialAmount, Denial)
+  const totalPayments = data.reduce(
+    (sum, item: ChargeReportData) => sum + Number((item as any).Payment ?? 0),
+    0,
+  );
+
   const totalDenials = data.reduce(
     (sum, item: ChargeReportData) => sum + Number((item as any).DenialAmount ?? 0),
     0,
@@ -76,7 +84,7 @@ export default function Dashboard() {
             icon={FileWarning}
             description="Total value of denied claims"
             trend="down"
-            trendValue="-2.1%"
+            trendValue={`${totalCharges > 0 ? ((totalDenials * 100) / totalCharges).toFixed(1) : 0}%`}
             className="border-l-destructive"
           />
           <StatsCard
@@ -88,8 +96,8 @@ export default function Dashboard() {
             trendValue="0.4%"
           />
            <StatsCard
-            title="Claims Processed"
-            value={data.length.toString()}
+            title="Total Payments"
+            value={`$${totalPayments.toLocaleString()}`}
             icon={TrendingUp}
             description="Total claims in period"
             trend="up"

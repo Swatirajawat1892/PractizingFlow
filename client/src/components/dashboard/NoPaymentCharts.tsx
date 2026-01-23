@@ -40,7 +40,7 @@ export function NoPaymentCharts({ data, header, cardDescription }: NoPaymentChar
 
   // Monthly breakdown of no-payment charges (using DosDate or ChargePostDate)
   const monthlyData = noPaymentRecords.reduce((acc, curr) => {
-    const dateField = (curr as any).DosDate || (curr as any).ChargePostDate;
+    const dateField = (curr as any).DosDate;
     const monthKey = getMonthYear(dateField);
     const sortKey = getMonthSortKey(dateField);
     
