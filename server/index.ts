@@ -1514,7 +1514,9 @@ const chargesListSelect = {
   ReasonCodeDescription: true,
   CreatedDate: true,
   PaymentReceived:true,
-  Payment:true
+  Payment:true,
+  DueAmount:true,
+  DueBy:true
 };
 
 // Normalize user-entered CARC codes (e.g. "co-40", "CO40", "CO 40")
@@ -1600,24 +1602,24 @@ function buildDenialsBaseWhere(query: any) {
   const and: any[] = [];
 
   // When contractual adjustments are hidden, exclude common CO-45 style codes
-  if (!showCA) {
-    and.push({
-      OR: [
-        { ReasonCode1: null },
-        { NOT: { ReasonCode1: { startsWith: "CO45" } } },
-      ],
-    });
-  }
+  //if (!showCA) {
+  //  and.push({
+  //    OR: [
+  //      { ReasonCode1: null },
+  //      { NOT: { ReasonCode1: { startsWith: "CO45" } } },
+  //    ],
+  //  });
+  //}
 
   // When patient responsibility is hidden, exclude PR group codes
-  if (!showPR) {
-    and.push({
-      OR: [
-        { ReasonCode1: null },
-        { NOT: { ReasonCode1: { startsWith: "PR" } } },
-      ],
-    });
-  }
+  //if (!showPR) {
+  //  and.push({
+  //    OR: [
+  //      { ReasonCode1: null },
+  //      { NOT: { ReasonCode1: { startsWith: "PR" } } },
+  //    ],
+  //  });
+  //}
 
   if (and.length > 0) {
     where.AND = and;
@@ -3751,34 +3753,46 @@ app.get("/api/denials/summary", async (req, res) => {
 
   try {
     const baseWhere = buildDenialsBaseWhere(req.query);
+    console.log("\n========== baseWhere ==========");
+    console.log("WHERE CLAUSE baseWhere:", JSON.stringify(baseWhere, null, 2));
+    console.log("============================================\n");
 
     // Actual denials (non-patient-responsibility) - Denial = Yes, exclude PR group
     const actualWhere: any = {
       ...baseWhere,
       Denial: "Yes",
-      OR: [{ ReasonCode1: null }, { NOT: { ReasonCode1: { startsWith: "PR" } } }],
+      DueBy: {
+        not: null,
+        notIn: ["", "Patient", "patient", "PATIENT"]
+      }
+      //OR: [{ ReasonCode1: null }, { NOT: { ReasonCode1: { startsWith: "PR" } } }],
     };
 
     const patientRespWhere: any = {
       ...baseWhere,
       Denial: "Yes",
       ReasonCode1: { startsWith: "PR" },
+      DueBy: {
+        not: null,
+        notIn: ["", "Patient", "patient", "PATIENT"]
+      }
     };
+    
 
     const [actualAgg, patientAgg, totalChargesAgg, pendingReviewAgg, resolutionSample] =
       await prisma.$transaction([
         prisma.chargesReportData.aggregate({
           where: actualWhere,
-          _sum: { DenialAmount: true },
+          _sum: { DueAmount: true },
           _count: { _all: true },
         }),
         prisma.chargesReportData.aggregate({
           where: patientRespWhere,
-          _sum: { DenialAmount: true },
+          _sum: { DueAmount: true },
           _count: { _all: true },
         }),
         prisma.chargesReportData.aggregate({
-          where: baseWhere,
+          where:{ ...baseWhere, Deleted:"NO" },
           _sum: { ChargeAmount: true },
         }),
         prisma.chargesReportData.aggregate({
@@ -3799,7 +3813,7 @@ app.get("/api/denials/summary", async (req, res) => {
       ]);
 
     const totalCharges = totalChargesAgg._sum.ChargeAmount ?? 0;
-    const totalDenials = (actualAgg._sum.DenialAmount ?? 0) + (patientAgg._sum.DenialAmount ?? 0);
+    const totalDenials = (actualAgg._sum.DueAmount ?? 0) + (patientAgg._sum.DueAmount ?? 0);
 
     // Approximate denial rate by revenue
     const denialRate =
@@ -3872,11 +3886,11 @@ app.get("/api/denials/summary", async (req, res) => {
     return res.json({
       actualDenials: {
         count: actualAgg._count._all ?? 0,
-        amount: actualAgg._sum.DenialAmount ?? 0,
+        amount: actualAgg._sum.DueAmount ?? 0,
       },
       patientResponsibility: {
         count: patientAgg._count._all ?? 0,
-        amount: patientAgg._sum.DenialAmount ?? 0,
+        amount: patientAgg._sum.DueAmount ?? 0,
       },
       denialRate,
       avgResolutionDays,
@@ -3903,13 +3917,14 @@ app.get("/api/nopayments/search", async (req, res) => {
 
   const { page, pageSize } = req.query;
 
-  // Base filters + only denied claims
+  // Base filters + only denied claims (DueBy not blank and not Patient)
   const where = {
-    ...buildDenialsBaseWhere(req.query),
-    Payment: 0,
-    Denial: "Yes",
-    DueAmount: { gt: 0 },
-    DueBy:"PRIMARY"
+    ...buildDenialsBaseWhere(req.query),    
+    Denial: "Yes",    
+    DueBy: {
+      not: null,
+      notIn: ["", "Patient", "patient", "PATIENT"]
+    }
   } as any;
 
   try {
@@ -3978,12 +3993,14 @@ app.get("/api/nopaymentsposted/search", async (req, res) => {
 
   // Base filters + only denied claims
   const where = {
-    ...buildDenialsBaseWhere(req.query),
-    Payment: 0,
-    DueAmount: { gt: 0 },
-    DueBy:"PRIMARY",
+    ...buildDenialsBaseWhere(req.query),        
+    DueBy: {
+      not: null,
+      notIn: ["", "Patient", "patient", "PATIENT"]
+    },
     PaymentReceived:"No",
-    Deleted:"NO"
+    Deleted:"NO",
+    DueAmount: { gt: 0 }  
   } as any;
 
   try {

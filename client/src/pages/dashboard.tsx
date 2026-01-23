@@ -33,10 +33,16 @@ export default function Dashboard() {
     0,
   );
 
-  const totalDenials = data.reduce(
-    (sum, item: ChargeReportData) => sum + Number((item as any).DenialAmount ?? 0),
-    0,
-  );
+  const totalDenials = data
+    .filter((item: ChargeReportData) => {
+      const denial = (item as any).Denial;
+      const dueBy = ((item as any).DueBy || "").toLowerCase();
+      return denial === "Yes" && dueBy !== "" && dueBy !== "patient";
+    })
+    .reduce(
+      (sum, item: ChargeReportData) => sum + Number((item as any).DueAmount ?? 0),
+      0,
+    );
   const denialRate = totalCharges > 0 ? (totalDenials / totalCharges) * 100 : 0;
   const deniedCount = data.filter((d: ChargeReportData) => (d as any).Denial === "Yes").length;
 
@@ -57,7 +63,7 @@ export default function Dashboard() {
         
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
-            <h1 className="text-3xl font-bold tracking-tight text-foreground">DenialFlow Analytics</h1>
+            <h1 className="text-3xl font-bold tracking-tight text-foreground">DenialFlow Analytics (Last 12 Months based on Dos Date)</h1>
             <p className="text-muted-foreground mt-1">
               Real-time insights into claim denials and financial impact.
             </p>
