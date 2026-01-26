@@ -2602,7 +2602,7 @@ app.get("/api/charges/:id", async (req, res) => {
 
     return res.json(record);
   } catch (err) {
-    console.error("Error in /api/charges/:id:", err);
+    console.log("Error in /api/charges/:id:", err);
     return res.status(500).json({ message: "Failed to load charge" });
   }
 });
@@ -3753,9 +3753,7 @@ app.get("/api/denials/summary", async (req, res) => {
 
   try {
     const baseWhere = buildDenialsBaseWhere(req.query);
-    console.log("\n========== baseWhere ==========");
-    console.log("WHERE CLAUSE baseWhere:", JSON.stringify(baseWhere, null, 2));
-    console.log("============================================\n");
+    
 
     // Actual denials (non-patient-responsibility) - Denial = Yes, exclude PR group
     const actualWhere: any = {

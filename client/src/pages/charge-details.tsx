@@ -1365,8 +1365,8 @@ export default function ChargeDetailsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-2 gap-4">
-                <DetailRow label="Doctor ID" value={charge.RefDoctorId} />
-                <DetailRow label="Doctor Name" value={charge.RefDoctorName} />
+                <DetailRow label="Doctor ID" value={charge.RefDcotorId} />
+                <DetailRow label="Doctor Name" value={charge.RefDcotorName} />
               </CardContent>
             </Card>
 
