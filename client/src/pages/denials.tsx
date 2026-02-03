@@ -15,7 +15,9 @@ import {
   Eye,
   ChevronLeft,
   ChevronRight,
-  Bot
+  Bot,
+  Check,
+  ChevronsUpDown
 } from "lucide-react";
 import { AiAssistantDialog } from "@/components/AiAssistantDialog";
 import { NoPaymentCharts } from "@/components/dashboard/NoPaymentCharts";
@@ -42,7 +44,16 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Calendar as CalendarComponent } from "@/components/ui/calendar";
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@/components/ui/command";
 import { format } from "date-fns";
+import { cn } from "@/lib/utils";
 import type { ChargeReportData } from "@shared/schema";
 
 interface DenialsSummary {
@@ -100,6 +111,9 @@ export default function DenialsPage() {
   const pageSize = 20;
   const [aiDialogOpen, setAiDialogOpen] = useState(false);
   const [selectedDenial, setSelectedDenial] = useState<ChargeReportData | null>(null);
+  const [carcComboboxOpen, setCarcComboboxOpen] = useState(false);
+  const [rarcComboboxOpen, setRarcComboboxOpen] = useState(false);
+  const [payerComboboxOpen, setPayerComboboxOpen] = useState(false);
 
   const buildQueryString = (f: DenialFilters, p: number) => {
     const params = new URLSearchParams();
@@ -155,7 +169,7 @@ export default function DenialsPage() {
   });
 
   const { data: carcs } = useQuery<{ carcCode: string; description: string }[]>({
-    queryKey: ["/api/carc"],
+    queryKey: ["/api/carc/all"],
   });
 
   const { data: rarcs } = useQuery<{ rarcCode: string; description: string }[]>({
@@ -370,17 +384,71 @@ export default function DenialsPage() {
               </PopoverContent>
             </Popover>
 
-            <Select value={filters.payer} onValueChange={(v) => setFilters({ ...filters, payer: v === "all" ? "" : v })}>
-              <SelectTrigger data-testid="select-payer" className="cursor-pointer">
-                <SelectValue placeholder="All Payers" />
-              </SelectTrigger>
-              <SelectContent >
-                <SelectItem value="all">All Payers</SelectItem>
-                {payers?.map((p) => (
-                  <SelectItem className="cursor-pointer" key={p} value={p}>{p}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <Popover open={payerComboboxOpen} onOpenChange={setPayerComboboxOpen}>
+              <PopoverTrigger asChild>
+                <Button
+                  variant="outline"
+                  role="combobox"
+                  aria-expanded={payerComboboxOpen}
+                  className="w-full justify-between cursor-pointer min-w-0"
+                  data-testid="select-payer"
+                >
+                  <span className="truncate text-left flex-1 min-w-0">
+                    {filters.payer === "" || filters.payer === "all"
+                      ? "All Payers"
+                      : filters.payer}
+                  </span>
+                  <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent className="w-[300px] p-0" align="start">
+                <Command>
+                  <CommandInput placeholder="Search payers..." />
+                  <CommandList>
+                    <CommandEmpty>No payer found.</CommandEmpty>
+                    <CommandGroup>
+                      <CommandItem
+                        value="all"
+                        onSelect={() => {
+                          setFilters({ ...filters, payer: "" });
+                          setPayerComboboxOpen(false);
+                        }}
+                        className="cursor-pointer"
+                      >
+                        <Check
+                          className={cn(
+                            "mr-2 h-4 w-4",
+                            filters.payer === "" || filters.payer === "all"
+                              ? "opacity-100"
+                              : "opacity-0"
+                          )}
+                        />
+                        All Payers
+                      </CommandItem>
+                      {payers?.map((p) => (
+                        <CommandItem
+                          key={p}
+                          value={p}
+                          onSelect={() => {
+                            setFilters({ ...filters, payer: p });
+                            setPayerComboboxOpen(false);
+                          }}
+                          className="cursor-pointer"
+                        >
+                          <Check
+                            className={cn(
+                              "mr-2 h-4 w-4",
+                              filters.payer === p ? "opacity-100" : "opacity-0"
+                            )}
+                          />
+                          {p}
+                        </CommandItem>
+                      ))}
+                    </CommandGroup>
+                  </CommandList>
+                </Command>
+              </PopoverContent>
+            </Popover>
 
             <Select value={filters.status} onValueChange={(v) => setFilters({ ...filters, status: v === "all" ? "" : v })}>
               <SelectTrigger data-testid="select-status" className="cursor-pointer">
@@ -408,33 +476,145 @@ export default function DenialsPage() {
               </SelectContent>
             </Select>
 
-            <Select value={filters.carcCode} onValueChange={(v) => setFilters({ ...filters, carcCode: v === "all" ? "" : v })}>
-              <SelectTrigger data-testid="select-carc" className="cursor-pointer">
-                <SelectValue placeholder="CARC Code" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem className="cursor-pointer" value="all">All CARC Codes</SelectItem>
-                {carcs?.map((c) => (
-                  <SelectItem className="cursor-pointer" key={c.carcCode} value={c.carcCode}>
-                    {c.carcCode} - {c.description?.substring(0, 30)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <Popover open={carcComboboxOpen} onOpenChange={setCarcComboboxOpen}>
+              <PopoverTrigger asChild>
+                <Button
+                  variant="outline"
+                  role="combobox"
+                  aria-expanded={carcComboboxOpen}
+                  className="w-full justify-between cursor-pointer min-w-0"
+                  data-testid="select-carc"
+                >
+                  <span className="truncate text-left flex-1 min-w-0">
+                    {filters.carcCode === "" || filters.carcCode === "all"
+                      ? "All CARC Codes"
+                      : carcs?.find((c) => c.carcCode === filters.carcCode)
+                        ? `${carcs.find((c) => c.carcCode === filters.carcCode)?.carcCode} - ${carcs.find((c) => c.carcCode === filters.carcCode)?.description?.substring(0, 30)}`
+                        : "CARC Code"}
+                  </span>
+                  <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent className="w-[300px] p-0" align="start">
+                <Command>
+                  <CommandInput placeholder="Search CARC codes..." />
+                  <CommandList>
+                    <CommandEmpty>No CARC code found.</CommandEmpty>
+                    <CommandGroup>
+                      <CommandItem
+                        value="all"
+                        onSelect={() => {
+                          setFilters({ ...filters, carcCode: "" });
+                          setCarcComboboxOpen(false);
+                        }}
+                        className="cursor-pointer"
+                      >
+                        <Check
+                          className={cn(
+                            "mr-2 h-4 w-4",
+                            filters.carcCode === "" || filters.carcCode === "all"
+                              ? "opacity-100"
+                              : "opacity-0"
+                          )}
+                        />
+                        All CARC Codes
+                      </CommandItem>
+                      {carcs?.map((c) => (
+                        <CommandItem
+                          key={c.carcCode}
+                          value={`${c.carcCode} ${c.description || ""}`}
+                          onSelect={() => {
+                            setFilters({ ...filters, carcCode: c.carcCode });
+                            setCarcComboboxOpen(false);
+                          }}
+                          className="cursor-pointer"
+                        >
+                          <Check
+                            className={cn(
+                              "mr-2 h-4 w-4",
+                              filters.carcCode === c.carcCode
+                                ? "opacity-100"
+                                : "opacity-0"
+                            )}
+                          />
+                          {c.carcCode} - {c.description?.substring(0, 30)}
+                        </CommandItem>
+                      ))}
+                    </CommandGroup>
+                  </CommandList>
+                </Command>
+              </PopoverContent>
+            </Popover>
 
-            <Select value={filters.rarcCode} onValueChange={(v) => setFilters({ ...filters, rarcCode: v === "all" ? "" : v })}>
-              <SelectTrigger data-testid="select-rarc" className="cursor-pointer">
-                <SelectValue placeholder="RARC Code" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem className="cursor-pointer" value="all">All RARC Codes</SelectItem>
-                {rarcs?.map((r) => (
-                  <SelectItem className="cursor-pointer" key={r.rarcCode} value={r.rarcCode}>
-                    {r.rarcCode} - {r.description?.substring(0, 30)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <Popover open={rarcComboboxOpen} onOpenChange={setRarcComboboxOpen}>
+              <PopoverTrigger asChild>
+                <Button
+                  variant="outline"
+                  role="combobox"
+                  aria-expanded={rarcComboboxOpen}
+                  className="w-full justify-between cursor-pointer min-w-0"
+                  data-testid="select-rarc"
+                >
+                  <span className="truncate text-left flex-1 min-w-0">
+                    {filters.rarcCode === "" || filters.rarcCode === "all"
+                      ? "All RARC Codes"
+                      : rarcs?.find((r) => r.rarcCode === filters.rarcCode)
+                        ? `${rarcs.find((r) => r.rarcCode === filters.rarcCode)?.rarcCode} - ${rarcs.find((r) => r.rarcCode === filters.rarcCode)?.description?.substring(0, 30)}`
+                        : "RARC Code"}
+                  </span>
+                  <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent className="w-[300px] p-0" align="start">
+                <Command>
+                  <CommandInput placeholder="Search RARC codes..." />
+                  <CommandList>
+                    <CommandEmpty>No RARC code found.</CommandEmpty>
+                    <CommandGroup>
+                      <CommandItem
+                        value="all"
+                        onSelect={() => {
+                          setFilters({ ...filters, rarcCode: "" });
+                          setRarcComboboxOpen(false);
+                        }}
+                        className="cursor-pointer"
+                      >
+                        <Check
+                          className={cn(
+                            "mr-2 h-4 w-4",
+                            filters.rarcCode === "" || filters.rarcCode === "all"
+                              ? "opacity-100"
+                              : "opacity-0"
+                          )}
+                        />
+                        All RARC Codes
+                      </CommandItem>
+                      {rarcs?.map((r) => (
+                        <CommandItem
+                          key={r.rarcCode}
+                          value={`${r.rarcCode} ${r.description || ""}`}
+                          onSelect={() => {
+                            setFilters({ ...filters, rarcCode: r.rarcCode });
+                            setRarcComboboxOpen(false);
+                          }}
+                          className="cursor-pointer"
+                        >
+                          <Check
+                            className={cn(
+                              "mr-2 h-4 w-4",
+                              filters.rarcCode === r.rarcCode
+                                ? "opacity-100"
+                                : "opacity-0"
+                            )}
+                          />
+                          {r.rarcCode} - {r.description?.substring(0, 30)}
+                        </CommandItem>
+                      ))}
+                    </CommandGroup>
+                  </CommandList>
+                </Command>
+              </PopoverContent>
+            </Popover>
 
             <div className="flex items-center space-x-2">
               <Switch
@@ -516,7 +696,7 @@ export default function DenialsPage() {
                     <TableRow key={d.Id} data-testid={`row-denial-${d.Id}`}>
                       <TableCell className="font-medium">{d.ClaimId || "-"}</TableCell>
                       <TableCell>{d.PatientName || "-"}</TableCell>
-                      <TableCell className="max-w-[150px] truncate">{d.InsuranceCompanyName || "-"}</TableCell>
+                      <TableCell className="max-w-[150px] truncate">{d.PrimaryInsuranceCompanyName || "-"}</TableCell>
                       <TableCell>{d.DosDate || "-"}</TableCell>
                       <TableCell className="text-right font-medium text-red-600">
                         {formatCurrency(parseFloat((d.DenialAmount ?? 0).toString()))}

@@ -1582,7 +1582,22 @@ function buildDenialsBaseWhere(query: any) {
   }
 
   if (typeof payer === "string" && payer.trim() !== "") {
-    where.InsuranceCompanyName = payer.trim();
+    const payerTrim = payer.trim();
+    // Match when Secondary is set and equals payer, or when Secondary is null/blank and Primary equals payer
+    where.OR = [
+      { SecondaryInsuranceCompanyName: payerTrim },
+      {
+        AND: [
+          {
+            OR: [
+              { SecondaryInsuranceCompanyName: null },
+              { SecondaryInsuranceCompanyName: "" },
+            ],
+          },
+          { PrimaryInsuranceCompanyName: payerTrim },
+        ],
+      },
+    ];
   }
 
   if (typeof carcCode === "string" && carcCode.trim() !== "") {
@@ -2949,6 +2964,37 @@ app.get("/api/carc", async (req, res) => {
   }
 });
 
+app.get("/api/carc/all", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+  try {
+    const rows = await prisma.$queryRawUnsafe<Array<{
+      ReasonCode: string | null;
+      Description: string | null;
+    }>>(`
+      SELECT ReasonCode, CodeDescription AS Description 
+      FROM [dbo].[ConfigAdjustmentReasonCode]
+      UNION
+      SELECT ReasonCode, Description 
+      FROM [dbo].[AdjustmentReasonCode]
+      ORDER BY ReasonCode
+    `);
+    const data = rows
+      .map((r) => {
+        const carcCode = (r.ReasonCode || "").trim();
+        const description = (r.Description || "").trim();
+        return { carcCode, description };
+      })
+      .filter((item) => item.carcCode !== ""); // Filter out empty codes
+    return res.json(data);
+  } catch (err) {
+    console.error("Error in /api/carc/all:", err);
+    return res
+      .status(500)
+      .json({ message: "Failed to load CARC codes", error: String(err) });
+  }
+});
+
 app.post("/api/carc", async (req, res) => {
   const user = await requireAuth(req, res);
   if (!user) return;
@@ -4092,6 +4138,8 @@ app.get("/api/denials/search", async (req, res) => {
         ClaimId: true,
         PatientName: true,
         InsuranceCompanyName: true,
+        PrimaryInsuranceCompanyName: true,
+        SecondaryInsuranceCompanyName: true,
         DosDate: true,
         DenialAmount: true,
         ReasonCode1: true,

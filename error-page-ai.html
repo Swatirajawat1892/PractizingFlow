@@ -5,7 +5,8 @@ const hot = createHotContext("/__dummy__runtime-error-plugin");
 
 function sendError(error) {
   if (!(error instanceof Error)) {
-    error = new Error("(unknown runtime error)");
+    const msg = error == null ? "(unknown runtime error)" : (typeof error === "string" ? error : JSON.stringify(error));
+    error = new Error(msg);
   }
   const serialized = {
     message: error.message,
