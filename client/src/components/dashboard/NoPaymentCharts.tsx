@@ -14,7 +14,8 @@ import type { ChargeReportData } from "@shared/schema";
 interface NoPaymentChartProps {
   data: ChargeReportData[];
   header: string;
-  cardDescription:string;
+  cardDescription?: string;
+  totalSum?: number;
 }
 
 // Helper to format month from date
@@ -34,7 +35,7 @@ function getMonthSortKey(dateValue: any): number {
   return date.getFullYear() * 100 + date.getMonth();
 }
 
-export function NoPaymentCharts({ data, header, cardDescription }: NoPaymentChartProps) {
+export function NoPaymentCharts({ data, header, cardDescription = "", totalSum }: NoPaymentChartProps) {
   // Use all data passed (already filtered by API)
   const noPaymentRecords = data;
 
@@ -67,6 +68,11 @@ export function NoPaymentCharts({ data, header, cardDescription }: NoPaymentChar
           <CardTitle>{header}</CardTitle>
           <CardDescription>
             {cardDescription}
+            {totalSum != null && (
+              <span className="block mt-1 font-semibold text-foreground">
+                Total: ${totalSum.toLocaleString()}
+              </span>
+            )}
           </CardDescription>
         </CardHeader>
         <CardContent className="pl-2">

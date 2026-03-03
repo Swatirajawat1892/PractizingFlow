@@ -219,6 +219,11 @@ export default function DenialsPage() {
     return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(value);
   };
 
+  const getTotalDueAmount = (records?: ChargeReportData[]) => {
+    if (!records || records.length === 0) return 0;
+    return records.reduce((sum, curr) => sum + Number((curr as any).DueAmount ?? 0), 0);
+  };
+
   const getAgingBadgeVariant = (aging: string | null) => {
     if (!aging) return "secondary";
     if (aging.includes("0-30")) return "default";
@@ -324,8 +329,18 @@ export default function DenialsPage() {
       </div>
 
       {/* No Payment Charts - Monthly breakdown */}
-      <NoPaymentCharts data={chargesData?.data || []} header="Monthly Denial Trend" cardDescription="" />
-      <NoPaymentCharts data={chargesNoPostedpayment?.data || []} header="Monthly No-Payment Posted" cardDescription=""/>
+      <NoPaymentCharts
+        data={chargesData?.data || []}
+        header="Monthly Denial Trend"
+        cardDescription=""
+        totalSum={getTotalDueAmount(chargesData?.data)}
+      />
+      <NoPaymentCharts
+        data={chargesNoPostedpayment?.data || []}
+        header="Monthly No-Payment Posted"
+        cardDescription=""
+        totalSum={getTotalDueAmount(chargesNoPostedpayment?.data)}
+      />
 
       {/* Advanced Filters */}
       <Card>

@@ -4060,6 +4060,7 @@ app.get("/api/nopaymentsposted/search", async (req, res) => {
         ClaimId: true,
         PatientName: true,
         InsuranceCompanyName: true,
+        PrimaryInsuranceCompanyName: true,
         PaymentReceived:true,
         DosDate: true,
         DenialAmount: true,

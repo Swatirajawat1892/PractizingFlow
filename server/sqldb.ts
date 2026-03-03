@@ -1,31 +1,58 @@
 import "dotenv/config";
-import sql from "mssql";
+import { inspect } from "util";
+// Windows Authentication only — requires mssql/msnodesqlv8 (trustedConnection).
+import sql from "mssql/msnodesqlv8";
 
-// Use SQL Server authentication (login + password) instead of Windows/NTLM.
-// Prefer connecting via host + port. If you must use a named instance,
-// set DB_INSTANCE_NAME and omit DB_PORT.
-const config: sql.config = {
-  user: process.env.DB_USER || "",
-  password: process.env.DB_PASSWORD || "",
-  server: process.env.DB_SERVER || "",
-  database: process.env.DB_NAME || "",
-  ...(process.env.DB_PORT ? { port: Number(process.env.DB_PORT) } : {}),
+const server = (process.env.DB_SERVER || "").trim();
+const database = (process.env.DB_NAME || "").trim();
+const port = process.env.DB_PORT ? Number(process.env.DB_PORT) : undefined;
+const encrypt = process.env.DB_ENCRYPT === "true";
+const trustCert = process.env.DB_TRUST_SERVER_CERTIFICATE === "true";
+
+if (!server || !database) {
+  throw new Error(
+    "[sqldb] Missing DB_SERVER or DB_NAME in .env. Example: DB_SERVER=DESKTOP-3R69V2D DB_NAME=PI_SARB_CLINIC"
+  );
+}
+
+// Explicit ODBC-style connection string for msnodesqlv8 (avoids internal build quirks).
+const connectionString =
+  `Driver={SQL Server Native Client 11.0};Server=${server}${port != null ? `,${port}` : ""};Database=${database};Trusted_Connection=yes;Encrypt=${encrypt ? "yes" : "no"}` +
+  (trustCert ? ";TrustServerCertificate=yes" : "");
+
+const config = {
+  server,
+  database,
+  ...(port != null ? { port } : {}),
+  connectionString,
   options: {
-    encrypt: process.env.DB_ENCRYPT === "true",
-    trustServerCertificate: process.env.DB_TRUST_SERVER_CERTIFICATE === "true",
+    trustedConnection: true,
+    encrypt,
+    trustServerCertificate: trustCert,
     ...(process.env.DB_INSTANCE_NAME ? { instanceName: process.env.DB_INSTANCE_NAME } : {}),
   },
   connectionTimeout: Number(process.env.DB_CONNECTION_TIMEOUT || "30000"),
-};
+} as sql.config & { connectionString: string };
 
-export const connectDB = async () => {
+function formatErr(err: unknown): string {
+  if (err == null) return "null";
+  if (typeof err === "string") return err;
+  const e = err as Record<string, unknown>;
+  const msg = e?.message ?? e?.msg;
+  if (typeof msg === "string" && msg !== "[object Object]") return msg;
+  return inspect(err, { depth: 3, breakLength: 200 });
+}
+
+export const connectDB = async (): Promise<sql.ConnectionPool> => {
   try {
     const pool = await sql.connect(config);
-    console.log("SQL Connected");
-    console.log("<<<localhost is running on port 4000>>>");
+    console.log("SQL Connected (Windows Authentication)");
     return pool;
-  } catch (err: any) {
-    console.log("SQL ERROR:", err);
+  } catch (err: unknown) {
+    const e = err as { message?: string; code?: string; originalError?: unknown };
+    console.error("SQL ERROR:", formatErr(err));
+    if (e?.originalError != null) console.error("SQL ERROR (original):", formatErr(e.originalError));
+    if (e?.code != null) console.error("SQL ERROR code:", e.code);
     throw err;
   }
 };

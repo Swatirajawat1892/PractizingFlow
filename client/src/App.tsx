@@ -9,6 +9,7 @@ import Dashboard from "@/pages/dashboard";
 import ChargesPage from "@/pages/charges";
 import ChargeDetailsPage from "@/pages/charge-details";
 import DenialsPage from "@/pages/denials";
+import NoPaymentReceivedPage from "@/pages/no-payment-received";
 import CarcRarcPage from "@/pages/carc-rarc";
 import DenialRulesPage from "@/pages/denial-rules";
 import AIDenialAssistant from "@/pages/ai-denial-assistant";
@@ -86,6 +87,7 @@ function Router() {
         <ProtectedRoute path="/charges" component={ChargesPage} />
         <ProtectedRoute path="/charges/:id" component={ChargeDetailsPage} />
         <ProtectedRoute path="/denials" component={DenialsPage} />
+        <ProtectedRoute path="/no-payment-received" component={NoPaymentReceivedPage} />
         <ProtectedRoute path="/ai-assistant" component={AIDenialAssistant} />
         <ProtectedRoute path="/carc-rarc" component={CarcRarcPage} />
         <ProtectedRoute path="/denial-rules" component={DenialRulesPage} />

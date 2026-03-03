@@ -17,6 +17,7 @@ const ROUTE_PERMISSIONS: Record<AppRole, string[]> = {
     "/charges",
     "/charges/:id",
     "/denials",
+    "/no-payment-received",
     "/carc-rarc",
     "/denial-rules",
     "/users",
@@ -28,10 +29,10 @@ const ROUTE_PERMISSIONS: Record<AppRole, string[]> = {
     "/charges",
     "/charges/:id",
     "/denials",
+    "/no-payment-received",
     "/carc-rarc",
     "/denial-rules",
     "/settings",
-    // NOTE: Analyst explicitly cannot see `/users` or `/settings`
   ],
   [ROLES.VIEWER]: [
     "/",
@@ -39,8 +40,8 @@ const ROUTE_PERMISSIONS: Record<AppRole, string[]> = {
     "/charges",
     "/charges/:id",
     "/denials",
+    "/no-payment-received",
     "/settings",
-    // All other management/config routes are hidden for Viewer
   ],
 };
 

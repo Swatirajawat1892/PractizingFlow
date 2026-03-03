@@ -10,8 +10,13 @@ export default function Dashboard() {
   const { data: patientResponsibilityData } = useQuery<{
     data: ChargeReportData[];
   }>({
-    queryKey: ["/api/nopaymentsduebypatient"]    
+    queryKey: ["/api/nopaymentsduebypatient"],
   });
+
+  const patientResponsibilitySum = (patientResponsibilityData?.data || []).reduce(
+    (sum, item) => sum + Number((item as any).DueAmount ?? 0),
+    0,
+  );
 
   const { data = [], isLoading } = useQuery<ChargeReportData[]>({
     queryKey: ["/api/charges"],
@@ -113,9 +118,11 @@ export default function Dashboard() {
 
         <DenialCharts data={data} />
 
-        <NoPaymentCharts 
-          data={patientResponsibilityData?.data || []} 
-          header="Patient Responsibility - Monthly Trend" 
+        <NoPaymentCharts
+          data={patientResponsibilityData?.data || []}
+          header="Patient Responsibility - Monthly Trend"
+          cardDescription="Monthly trend of patient responsibility amounts."
+          totalSum={patientResponsibilitySum}
         />
 
         <DenialTable data={data} />

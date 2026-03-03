@@ -14,7 +14,8 @@ import {
   Database,
   Link2,
   Scale,
-  Bot
+  Bot,
+  Wallet
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -44,6 +45,7 @@ function SidebarContent({ className }: SidebarProps) {
     { href: "/ai-assistant", icon: Bot, label: "AI Assistant" },
     { href: "/charges", icon: FileText, label: "Charges & Denials" },
     { href: "/denials", icon: AlertTriangle, label: "Denials Workbench" },
+    { href: "/no-payment-received", icon: Wallet, label: "No Payment Received" },
     { href: "/carc-rarc", icon: Database, label: "CARC/RARC Master" },
     { href: "/denial-rules", icon: Scale, label: "Denial Rules" },
     { href: "/users", icon: Users, label: "User Management" },

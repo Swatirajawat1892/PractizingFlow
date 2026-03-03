@@ -812,6 +812,7 @@ function AddUserDialog({
     department: "",
     phone: "",
     notes: "",
+    userPassword: ""
   });
 
   const [errors, setErrors] = useState<{
@@ -819,6 +820,8 @@ function AddUserDialog({
     email?: string;
     firstName?: string;
     lastName?: string;
+    userPassword?: string;
+    
   }>({});
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -843,6 +846,11 @@ function AddUserDialog({
       newErrors.lastName = "Last name is required";
     }
 
+    if (!formData.userPassword.trim()) {
+      newErrors.userPassword = "Password is required";
+    }
+    
+
     if (Object.keys(newErrors).length > 0) {
       setErrors(newErrors);
       return;
@@ -862,6 +870,7 @@ function AddUserDialog({
       department: "",
       phone: "",
       notes: "",
+      userPassword: "",
     });
     setErrors({});
   };
@@ -900,6 +909,26 @@ function AddUserDialog({
               {errors.userName && (
                 <p className="mt-1 text-xs text-red-500">{errors.userName}</p>
               )}
+            </div>
+            <div className="grid gap-4 py-4">
+            <div className="grid gap-2">
+                <Label htmlFor="userPassword">Password *</Label>
+                <Input
+                  id="userPassword"
+                  type="password"
+                  placeholder="At least 8 characters"
+                  value={formData.userPassword}
+                  onChange={(e) => {
+                    setFormData({ ...formData, userPassword: e.target.value });
+                    if (errors.userPassword) setErrors({ ...errors, userPassword: undefined });
+                  }}
+                  data-testid="input-add-password"
+                />
+                {errors.userPassword && (
+                  <p className="mt-1 text-xs text-red-500">{errors.userPassword}</p>
+                )}
+              </div>
+             
             </div>
             <div className="grid gap-2">
               <Label htmlFor="email">Email *</Label>
@@ -951,7 +980,7 @@ function AddUserDialog({
                   <p className="mt-1 text-xs text-red-500">{errors.lastName}</p>
                 )}
               </div>
-            </div>
+            </div>           
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
                 <Label htmlFor="role">Role</Label>
