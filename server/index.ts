@@ -1516,7 +1516,9 @@ const chargesListSelect = {
   PaymentReceived:true,
   Payment:true,
   DueAmount:true,
-  DueBy:true
+  DueBy:true,
+  AdjustmentCode:true,
+  Deleted:true
 };
 
 // Normalize user-entered CARC codes (e.g. "co-40", "CO40", "CO 40")
@@ -1559,10 +1561,116 @@ function buildDenialsBaseWhere(query: any) {
     rarcCode,
     showContractualAdjustments,
     showPatientResponsibility,
+    workedStatus
   } = query ?? {};
 
   const where: any = {
     Deleted: "NO",
+    AdjustmentCode: {
+      not: null,
+      notIn: ["", "CO197", "CO177", "CO18","OA18"]
+    }
+  };
+
+  // Date range on Date of Service
+  if (typeof fromDate === "string" || typeof toDate === "string") {
+    const dosFilter: any = {};
+    if (typeof fromDate === "string" && fromDate.trim() !== "") {
+      const d = new Date(fromDate);
+      if (!Number.isNaN(d.getTime())) dosFilter.gte = d;
+    }
+    if (typeof toDate === "string" && toDate.trim() !== "") {
+      const d = new Date(toDate);
+      if (!Number.isNaN(d.getTime())) dosFilter.lte = d;
+    }
+    if (Object.keys(dosFilter).length > 0) {
+      where.DosDate = dosFilter;
+    }
+  }
+
+  if (typeof payer === "string" && payer.trim() !== "") {
+    const payerTrim = payer.trim();
+    // Match when Secondary is set and equals payer, or when Secondary is null/blank and Primary equals payer
+    where.OR = [
+      { SecondaryInsuranceCompanyName: payerTrim },
+      {
+        AND: [
+          {
+            OR: [
+              { SecondaryInsuranceCompanyName: null },
+              { SecondaryInsuranceCompanyName: "" },
+            ],
+          },
+          { PrimaryInsuranceCompanyName: payerTrim },
+        ],
+      },
+    ];
+  }
+
+  if (typeof carcCode === "string" && carcCode.trim() !== "") {
+    where.ReasonCode1 = carcCode.trim();
+  }
+  if (typeof workedStatus === "string" && workedStatus.trim() !== "") {
+    if (workedStatus.trim() === "Worked") {
+      where.ChargeNoteDate = { not: null };
+    } else if (workedStatus.trim() === "Unworked") {
+      where.ChargeNoteDate = null;
+    }
+  }
+
+  if (typeof rarcCode === "string" && rarcCode.trim() !== "") {
+    where.RemarkCode1 = rarcCode.trim();
+  }
+
+  // Toggle filters for specific CARC groups
+  const showCA =
+    String(showContractualAdjustments ?? "").toLowerCase() === "true";
+  const showPR =
+    String(showPatientResponsibility ?? "").toLowerCase() === "true";
+
+  const and: any[] = [];
+
+  // When contractual adjustments are hidden, exclude common CO-45 style codes
+  //if (!showCA) {
+  //  and.push({
+  //    OR: [
+  //      { ReasonCode1: null },
+  //      { NOT: { ReasonCode1: { startsWith: "CO45" } } },
+  //    ],
+  //  });
+  //}
+
+  // When patient responsibility is hidden, exclude PR group codes
+  //if (!showPR) {
+  //  and.push({
+  //    OR: [
+  //      { ReasonCode1: null },
+  //      { NOT: { ReasonCode1: { startsWith: "PR" } } },
+  //    ],
+  //  });
+  //}
+
+  if (and.length > 0) {
+    where.AND = and;
+  }
+
+  return where;
+}
+
+function buildBaseWhere(query: any) {
+  const {
+    fromDate,
+    toDate,
+    payer,
+    carcCode,
+    rarcCode,
+    showContractualAdjustments,
+    showPatientResponsibility,
+  } = query ?? {};
+
+  const where: any = {
+    Deleted: "NO",
+    
   };
 
   // Date range on Date of Service
@@ -2474,6 +2582,8 @@ app.get("/api/charges", async (req, res) => {
     const oneYearAgo = new Date();
     oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
 
+    
+
     const records = await prisma.chargesReportData.findMany({
       where: { 
         Deleted: "NO",
@@ -2482,6 +2592,16 @@ app.get("/api/charges", async (req, res) => {
       select: chargesListSelect,
       orderBy: { DosDate: "desc" },
     });
+
+    const chargesQuery = {
+      where: { 
+        Deleted: "NO",
+        DosDate: { gte: oneYearAgo }
+      },
+      select: chargesListSelect,
+      orderBy: { DosDate: "desc" },
+    };
+    //console.log("[chargesReportData query]", JSON.stringify(chargesQuery, null, 2));
 
     const totalDuration = Date.now() - tStart;
     log(`GET /api/charges dashboard: findMany=${totalDuration}ms, records=${records.length}`, "charges");
@@ -2617,7 +2737,7 @@ app.get("/api/charges/:id", async (req, res) => {
 
     return res.json(record);
   } catch (err) {
-    console.log("Error in /api/charges/:id:", err);
+    //console.log("Error in /api/charges/:id:", err);
     return res.status(500).json({ message: "Failed to load charge" });
   }
 });
@@ -3805,6 +3925,7 @@ app.get("/api/denials/summary", async (req, res) => {
     const actualWhere: any = {
       ...baseWhere,
       Denial: "Yes",
+      Deleted:"NO",
       DueBy: {
         not: null,
         notIn: ["", "Patient", "patient", "PATIENT"]
@@ -3815,13 +3936,17 @@ app.get("/api/denials/summary", async (req, res) => {
     const patientRespWhere: any = {
       ...baseWhere,
       Denial: "Yes",
+      Deleted:"NO",
       ReasonCode1: { startsWith: "PR" },
       DueBy: {
         not: null,
         notIn: ["", "Patient", "patient", "PATIENT"]
-      }
+      },
     };
     
+
+     // console.log("[actualWhere]", JSON.stringify(actualWhere, null, 2));
+      //console.log("[patientRespWhere]", JSON.stringify(patientRespWhere, null, 2));
 
     const [actualAgg, patientAgg, totalChargesAgg, pendingReviewAgg, resolutionSample] =
       await prisma.$transaction([
@@ -3840,11 +3965,11 @@ app.get("/api/denials/summary", async (req, res) => {
           _sum: { ChargeAmount: true },
         }),
         prisma.chargesReportData.aggregate({
-          where: { ...baseWhere, Denial: "Yes", ReviewNeeded: true },
+          where: { ...baseWhere, Denial: "Yes", ReviewNeeded: true, Deleted:"NO" },
           _count: { _all: true },
         }),
         prisma.chargesReportData.findMany({
-          where: { ...baseWhere, Denial: "Yes" },
+          where: { ...baseWhere, Denial: "Yes", Deleted:"NO" },
           select: {
             DosDate: true,
             RemitDate: true,
@@ -4037,7 +4162,7 @@ app.get("/api/nopaymentsposted/search", async (req, res) => {
 
   // Base filters + only denied claims
   const where = {
-    ...buildDenialsBaseWhere(req.query),        
+    ...buildBaseWhere(req.query),        
     DueBy: {
       not: null,
       notIn: ["", "Patient", "patient", "PATIENT"]
@@ -4158,6 +4283,9 @@ app.get("/api/denials/search", async (req, res) => {
         Mod2: true,
         POS: true,
         ChargeAmount: true,
+        PaymentPostDate:true,
+        ClaimSentDate:true,
+        ChargeNoteDate:true
       },
     });
     const findDuration = Date.now() - findStart;

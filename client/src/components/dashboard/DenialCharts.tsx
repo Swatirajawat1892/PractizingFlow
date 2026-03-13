@@ -20,7 +20,16 @@ interface DenialChartProps {
 
 export function DenialCharts({ data }: DenialChartProps) {
   // Process data for charts
-  const denials = data.filter((d) => (d as any).Denial === "Yes");
+  const denials = data.filter((item: ChargeReportData) => {
+      const denial = (item as any).Denial;      
+      const dueBy = ((item as any).DueBy || "").toLowerCase();
+      const adjustmentCode = (item as any).AdjustmentCode;
+      return (
+        denial === "Yes" &&
+        dueBy !== "patient" &&                
+        !["CO197", "CO177", "CO18", "OA18"].includes(adjustmentCode)
+      );
+    });
 
   // 1. Denials by Reason Code
   const reasonCounts = denials.reduce((acc, curr) => {

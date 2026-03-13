@@ -74,6 +74,7 @@ interface DenialFilters {
   severity: string;
   carcCode: string;
   rarcCode: string;
+  workedStatus: string;
   showContractualAdjustments: boolean;
   showPatientResponsibility: boolean;
 }
@@ -88,6 +89,12 @@ const getDefaultDateRange = () => {
 
 const defaultDates = getDefaultDateRange();
 
+const WORKED_STATUS_OPTIONS = [
+  { value: "", label: "All Statuses" },
+  { value: "Worked", label: "Worked" },
+  { value: "Unworked", label: "Unworked" },
+];
+
 const initialFilters: DenialFilters = {
   search: "",
   fromDate: defaultDates.fromDate,
@@ -97,6 +104,7 @@ const initialFilters: DenialFilters = {
   severity: "",
   carcCode: "",
   rarcCode: "",
+  workedStatus: "",
   showContractualAdjustments: false,
   showPatientResponsibility: true,
 };
@@ -114,6 +122,7 @@ export default function DenialsPage() {
   const [carcComboboxOpen, setCarcComboboxOpen] = useState(false);
   const [rarcComboboxOpen, setRarcComboboxOpen] = useState(false);
   const [payerComboboxOpen, setPayerComboboxOpen] = useState(false);
+  const [workedStatusComboboxOpen, setWorkedStatusComboboxOpen] = useState(false);
 
   const buildQueryString = (f: DenialFilters, p: number) => {
     const params = new URLSearchParams();
@@ -125,6 +134,7 @@ export default function DenialsPage() {
     if (f.severity) params.set("severity", f.severity);
     if (f.carcCode) params.set("carcCode", f.carcCode.replace(/-/g, ""));
     if (f.rarcCode) params.set("rarcCode", f.rarcCode);
+    if (f.workedStatus) params.set("workedStatus", f.workedStatus);
     params.set("showContractualAdjustments", String(f.showContractualAdjustments));
     params.set("showPatientResponsibility", String(f.showPatientResponsibility));
     params.set("page", String(p));
@@ -142,6 +152,7 @@ export default function DenialsPage() {
       if (appliedFilters.status) params.set("status", appliedFilters.status);
       if (appliedFilters.carcCode) params.set("carcCode", appliedFilters.carcCode.replace(/-/g, ""));
       if (appliedFilters.rarcCode) params.set("rarcCode", appliedFilters.rarcCode);
+      if (appliedFilters.workedStatus ) params.set("workedStatus", appliedFilters.workedStatus);
       params.set("showContractualAdjustments", String(appliedFilters.showContractualAdjustments));
       params.set("showPatientResponsibility", String(appliedFilters.showPatientResponsibility));
       const res = await fetch(`/api/denials/summary?${params.toString()}`, { credentials: "include" });
@@ -623,6 +634,50 @@ export default function DenialsPage() {
                             )}
                           />
                           {r.rarcCode} - {r.description?.substring(0, 30)}
+                        </CommandItem>
+                      ))}
+                    </CommandGroup>
+                  </CommandList>
+                </Command>
+              </PopoverContent>
+            </Popover>
+
+            {/* Worked Status combobox */}
+            <Popover open={workedStatusComboboxOpen} onOpenChange={setWorkedStatusComboboxOpen}>
+              <PopoverTrigger asChild>
+                <Button
+                  variant="outline"
+                  role="combobox"
+                  aria-expanded={workedStatusComboboxOpen}
+                  className="w-[160px] justify-between"
+                >
+                  {WORKED_STATUS_OPTIONS.find((o) => o.value === filters.workedStatus)?.label ?? "All"}
+                  <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent className="w-[160px] p-0">
+                <Command>
+                  <CommandInput placeholder="Search status..." />
+                  <CommandList>
+                    <CommandEmpty>No option found.</CommandEmpty>
+                    <CommandGroup>
+                      {WORKED_STATUS_OPTIONS.map((option) => (
+                        <CommandItem
+                          key={option.value}
+                          value={option.label}
+                          onSelect={() => {
+                            setFilters({ ...filters, workedStatus: option.value });
+                            setWorkedStatusComboboxOpen(false);
+                          }}
+                          className="cursor-pointer"
+                        >
+                          <Check
+                            className={cn(
+                              "mr-2 h-4 w-4",
+                              filters.workedStatus === option.value ? "opacity-100" : "opacity-0"
+                            )}
+                          />
+                          {option.label}
                         </CommandItem>
                       ))}
                     </CommandGroup>

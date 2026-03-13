@@ -40,9 +40,14 @@ export default function Dashboard() {
 
   const totalDenials = data
     .filter((item: ChargeReportData) => {
-      const denial = (item as any).Denial;
+      const denial = (item as any).Denial;      
       const dueBy = ((item as any).DueBy || "").toLowerCase();
-      return denial === "Yes" && dueBy !== "" && dueBy !== "patient";
+      const adjustmentCode = (item as any).AdjustmentCode;
+      return (
+        denial === "Yes" &&
+        dueBy !== "patient" &&                
+        !["CO197", "CO177", "CO18", "OA18"].includes(adjustmentCode)
+      );
     })
     .reduce(
       (sum, item: ChargeReportData) => sum + Number((item as any).DueAmount ?? 0),
