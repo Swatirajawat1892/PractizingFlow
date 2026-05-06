@@ -5956,3 +5956,52 @@ model CarcRarcLlmCache {
   @@index([LastUsedDate, UsageCount], map: "IX_CarcRarcLlmCache_Usage")
   @@map("CarcRarcLlmCache")
 }
+
+model SystemTicket {
+  Id                 Int                  @id @default(autoincrement())
+  TicketNumber       String               @unique @db.VarChar(64)
+  Type               String               @db.VarChar(50)
+  Source             String               @db.VarChar(50)
+  ProcessType        String               @db.VarChar(80)
+  Status             String               @db.VarChar(50)
+  AutomationStatus   String               @db.VarChar(50)
+  ManagerIdsCsv      String?              @db.NVarChar(Max)
+  CreatedById        Int
+  PatientId          Int?
+  ClaimId            Int?
+  TemporalWorkflowId String?              @db.VarChar(500)
+  TemporalRunId      String?              @db.VarChar(200)
+  ErrorMessage       String?              @db.NVarChar(Max)
+  Metadata           String?              @db.NVarChar(Max)
+  CreatedAt          DateTime             @default(now())
+  UpdatedAt          DateTime             @updatedAt
+  Events             SystemTicketEvent[]
+  Assignees          SystemTicketAssignee[]
+
+  @@map("SystemTicket")
+}
+
+model SystemTicketAssignee {
+  Id             Int          @id @default(autoincrement())
+  TicketId       Int
+  UserId         Int          @db.SmallInt
+  CreatedAt      DateTime     @default(now())
+  LastActivityAt DateTime?
+  EscalatedAt    DateTime?
+  Ticket         SystemTicket @relation(fields: [TicketId], references: [Id], onUpdate: NoAction, onDelete: Cascade)
+
+  @@unique([TicketId, UserId])
+  @@index([UserId])
+  @@map("SystemTicketAssignee")
+}
+
+model SystemTicketEvent {
+  Id        Int          @id @default(autoincrement())
+  TicketId  Int
+  EventType String       @db.VarChar(80)
+  Payload   String?      @db.NVarChar(Max)
+  CreatedAt DateTime     @default(now())
+  Ticket    SystemTicket @relation(fields: [TicketId], references: [Id], onUpdate: NoAction, onDelete: Cascade)
+
+  @@map("SystemTicketEvent")
+}

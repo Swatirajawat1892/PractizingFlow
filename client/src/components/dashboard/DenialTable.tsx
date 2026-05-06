@@ -12,6 +12,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Search } from "lucide-react";
 import { useState } from "react";
+import { formatDateOnly } from "@/lib/date";
 
 interface DenialTableProps {
   data: ChargeReportData[];
@@ -62,7 +63,7 @@ export function DenialTable({ data }: DenialTableProps) {
                 <TableRow key={r.Id}>
                   <TableCell className="font-medium">#{r.Id}</TableCell>
                   <TableCell>{r.PatientName || "-"}</TableCell>
-                  <TableCell>{r.DosDate || "-"}</TableCell>
+                  <TableCell className="tabular-nums whitespace-nowrap">{formatDateOnly(r.DosDate)}</TableCell>
                   <TableCell>{r.InsuranceCompanyName || "-"}</TableCell>
                   <TableCell><Badge variant="outline" className="font-mono text-xs">{r.CptCode || "-"}</Badge></TableCell>
                   <TableCell>${Number(r.ChargeAmount ?? 0).toFixed(2)}</TableCell>

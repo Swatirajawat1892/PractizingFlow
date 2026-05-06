@@ -16,11 +16,16 @@ const ROUTE_PERMISSIONS: Record<AppRole, string[]> = {
     "/ai-assistant",
     "/charges",
     "/charges/:id",
+    "/charges/:id/timeline",
+    "/task-manager",
+    "/tickets",
+    "/tickets/:id",
     "/denials",
     "/no-payment-received",
     "/carc-rarc",
     "/denial-rules",
     "/users",
+    "/admin/pending-write-offs",
     "/settings",
   ],
   [ROLES.ANALYST]: [
@@ -28,6 +33,10 @@ const ROUTE_PERMISSIONS: Record<AppRole, string[]> = {
     "/ai-assistant",
     "/charges",
     "/charges/:id",
+    "/charges/:id/timeline",
+    "/task-manager",
+    "/tickets",
+    "/tickets/:id",
     "/denials",
     "/no-payment-received",
     "/carc-rarc",
@@ -39,6 +48,10 @@ const ROUTE_PERMISSIONS: Record<AppRole, string[]> = {
     "/ai-assistant",
     "/charges",
     "/charges/:id",
+    "/charges/:id/timeline",
+    "/task-manager",
+    "/tickets",
+    "/tickets/:id",
     "/denials",
     "/no-payment-received",
     "/settings",
@@ -51,7 +64,16 @@ function normalizePath(path: string): string {
 
   // Handle dynamic segments we care about (extend as needed)
   if (cleaned.startsWith("/charges/") && cleaned !== "/charges") {
+    if (cleaned.endsWith("/timeline")) return "/charges/:id/timeline";
     return "/charges/:id";
+  }
+
+  if (cleaned.startsWith("/tickets/") && cleaned !== "/tickets") {
+    return "/tickets/:id";
+  }
+
+  if (cleaned === "/admin/pending-write-offs") {
+    return "/admin/pending-write-offs";
   }
 
   return cleaned;
@@ -66,8 +88,15 @@ export function usePermissions() {
 
   const allowedRoutes = ROUTE_PERMISSIONS[role] ?? ROUTE_PERMISSIONS[ROLES.VIEWER];
 
+  /** Practice admin position (3) or global Admin role — pending write-off queue. */
+  const canAccessPendingWriteOffAdminPage =
+    role === ROLES.ADMIN || Number((user as { positionId?: unknown } | null | undefined)?.positionId) === 3;
+
   const canAccessRoute = (path: string): boolean => {
     const normalized = normalizePath(path);
+    if (normalized === "/admin/pending-write-offs") {
+      return canAccessPendingWriteOffAdminPage;
+    }
     return allowedRoutes.includes(normalized);
   };
 
@@ -81,6 +110,7 @@ export function usePermissions() {
     isAnalyst,
     isViewer,
     canAccessRoute,
+    canAccessPendingWriteOffAdminPage,
   };
 }
 

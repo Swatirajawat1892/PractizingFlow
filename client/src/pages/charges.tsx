@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import type { ChargeReportData } from "@shared/schema";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -44,6 +44,7 @@ import {
 import { toast } from "@/hooks/use-toast";
 import { EditChargeDialog } from "@/components/charges/EditChargeDialog";
 import { usePermissions } from "@/hooks/usePermissions";
+import { formatDateOnly } from "@/lib/date";
 
 const ITEMS_PER_PAGE_OPTIONS = [10, 25, 50, 100];
 
@@ -74,6 +75,7 @@ export default function ChargesPage() {
     refetch,
   } = useQuery<ChargesListResponse>({
     queryKey: ["/api/charges", { page: currentPage, pageSize: itemsPerPage, searchTerm, statusFilter }],
+    placeholderData: keepPreviousData,
     queryFn: async ({ queryKey }) => {
       const [, params] = queryKey as [string, { page: number; pageSize: number; searchTerm: string; statusFilter: string }];
       const searchParams = new URLSearchParams();
@@ -245,7 +247,9 @@ export default function ChargesPage() {
     }
   };
 
-  if (isLoading) {
+  // Only full-page spinner on first load. When search/filters change, keepPreviousData avoids
+  // unmounting the page (which felt like a full refresh on every keystroke).
+  if (isLoading && chargesResponse === undefined) {
     return (
       <div className="flex items-center justify-center min-h-[400px]">
         <div className="text-center">
@@ -294,11 +298,17 @@ export default function ChargesPage() {
       <Card>
         <CardHeader className="pb-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <CardTitle className="text-lg">All Records ({totalItems})</CardTitle>
+            <CardTitle className="text-lg">
+              All Records ({totalItems})
+              {isFetching ? (
+                <RefreshCw className="inline-block h-4 w-4 ml-2 animate-spin align-[-2px] text-muted-foreground" aria-hidden />
+              ) : null}
+            </CardTitle>
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
               <div className="relative w-full sm:w-64">
                 <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
                 <Input
+                  type="search"
                   placeholder="Search patient, payer, CPT..."
                   className="pl-9 h-9"
                   value={searchTerm}
@@ -306,6 +316,7 @@ export default function ChargesPage() {
                     setSearchTerm(e.target.value);
                     setCurrentPage(1);
                   }}
+                  autoComplete="off"
                   data-testid="input-search"
                 />
               </div>
@@ -353,14 +364,25 @@ export default function ChargesPage() {
                     const r = row as any;
                     return (
                     <TableRow key={r.Id} data-testid={`row-charge-${r.Id}`}>
-                      <TableCell className="font-medium">#{r.Id}</TableCell>
+                      <TableCell className="font-medium">
+                        <button
+                          type="button"
+                          className="text-blue-700 hover:underline underline-offset-4 cursor-pointer"
+                          onClick={() => handleViewDetails(r.Id)}
+                          title="View details"
+                        >
+                          #{r.Id}
+                        </button>
+                      </TableCell>
                       <TableCell>
                         <div className="flex flex-col">
                           <span className="font-medium text-sm">{r.PatientName || "-"}</span>
                           <span className="text-xs text-muted-foreground">{r.CptCode || "-"}</span>
                         </div>
                       </TableCell>
-                      <TableCell className="text-sm">{r.DosDate || "-"}</TableCell>
+                      <TableCell className="text-sm tabular-nums whitespace-nowrap">
+                        {formatDateOnly(r.DosDate)}
+                      </TableCell>
                       <TableCell className="text-sm max-w-[150px] truncate" title={r.InsuranceCompanyName || undefined}>
                         {r.InsuranceCompanyName || "-"}
                       </TableCell>

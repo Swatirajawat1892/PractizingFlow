@@ -58,6 +58,7 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { toast } from "@/hooks/use-toast";
 import { usePermissions } from "@/hooks/usePermissions";
+import { formatDateOnly } from "@/lib/date";
 
 function DetailRow({ label, value, className = "" }: { label: string; value: React.ReactNode; className?: string }) {
   return (
@@ -724,7 +725,7 @@ export default function ChargeDetailsPage() {
               )}
             </div>
             <p className="text-muted-foreground mt-1" data-testid="text-charge-summary">
-              {c.PatientName} • DOS: {c.DosDate} • CPT: {c.CptCode}
+              {c.PatientName} • DOS: {formatDateOnly(c.DosDate)} • CPT: {c.CptCode}
             </p>
           </div>
         </div>
@@ -776,7 +777,7 @@ export default function ChargeDetailsPage() {
                 <DetailRow label="Patient ID" value={c.PatientId} />
                 <DetailRow label="First Name" value={c.FirstName} />
                 <DetailRow label="Last Name" value={c.LastName} />
-                <DetailRow label="Date of Birth" value={c.DOB} />
+                <DetailRow label="Date of Birth" value={formatDateOnly(c.DOB)} />
                 <DetailRow label="Patient UID" value={c.PatientUId} />
                 <DetailRow label="Phone" value={c.PatientPhone} />
                 <DetailRow label="SSN" value={c.PatientSSN ? "***-**-" + c.PatientSSN.slice(-4) : null} />
@@ -796,8 +797,8 @@ export default function ChargeDetailsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-2 gap-4">
-                <DetailRow label="Date of Service" value={c.DosDate} />
-                <DetailRow label="Charge Post Date" value={c.ChargePostDate} />
+                <DetailRow label="Date of Service" value={formatDateOnly(c.DosDate)} />
+                <DetailRow label="Charge Post Date" value={formatDateOnly(c.ChargePostDate)} />
                 <DetailRow label="CPT Code" value={<Badge variant="outline" className="font-mono">{c.CptCode}</Badge>} />
                 <DetailRow label="Charge ID" value={c.ChargeId} />
                 <DetailRow label="Description" value={c.Description} className="col-span-2" />
@@ -860,10 +861,10 @@ export default function ChargeDetailsPage() {
                 <DetailRow label="Aging Text" value={c.AgingText} />
                 <DetailRow label="Aging by Post Date" value={c.AgingByPostDate} />
                 <DetailRow label="Aging by Post Date Text" value={c.AgingByPostDateText} />
-                <DetailRow label="Date 30" value={c.Date30} />
-                <DetailRow label="Date 60" value={c.Date60} />
-                <DetailRow label="Date 90" value={c.Date90} />
-                <DetailRow label="Date 120" value={c.Date120} />
+                <DetailRow label="Date 30" value={formatDateOnly(c.Date30)} />
+                <DetailRow label="Date 60" value={formatDateOnly(c.Date60)} />
+                <DetailRow label="Date 90" value={formatDateOnly(c.Date90)} />
+                <DetailRow label="Date 120" value={formatDateOnly(c.Date120)} />
               </CardContent>
             </Card>
           </div>
@@ -1133,8 +1134,8 @@ export default function ChargeDetailsPage() {
                 <DetailRow label="Denial Amount" value={<span className="text-red-600 font-medium"><MoneyValue amount={charge.DenialAmount} /></span>} />
                 <DetailRow label="COGS" value={<MoneyValue amount={charge.COGs} />} />
                 <DetailRow label="Payment Received" value={charge.PaymentReceived} />
-                <DetailRow label="Payment Post Date" value={charge.PaymentPostDate} />
-                <DetailRow label="Remit Date" value={charge.RemitDate} />
+                <DetailRow label="Payment Post Date" value={formatDateOnly(charge.PaymentPostDate)} />
+                <DetailRow label="Remit Date" value={formatDateOnly(charge.RemitDate)} />
               </CardContent>
             </Card>
 
@@ -1153,9 +1154,9 @@ export default function ChargeDetailsPage() {
                 <DetailRow label="Request Reason Code" value={charge.WriteOffRequestReasonCode} className="col-span-2" />
                 <DetailRow label="Request Reason Desc" value={charge.WriteOffRequestReasonCodeDesc} className="col-span-2" />
                 <DetailRow label="Request Comment" value={charge.WriteOffRequestComment} className="col-span-2" />
-                <DetailRow label="Request Date" value={charge.WriteOffRequestDate?.toString()} />
+                <DetailRow label="Request Date" value={formatDateOnly(charge.WriteOffRequestDate)} />
                 <DetailRow label="Request By" value={charge.WriteOffRequestBy} />
-                <DetailRow label="Modified Date" value={charge.WriteOffRequestModifiedDate?.toString()} />
+                <DetailRow label="Modified Date" value={formatDateOnly(charge.WriteOffRequestModifiedDate)} />
               </CardContent>
             </Card>
 
@@ -1207,7 +1208,7 @@ export default function ChargeDetailsPage() {
                 <DetailRow label="Claim ID" value={charge.ClaimId} />
                 <DetailRow label="Claim Status" value={charge.ClaimStatus} />
                 <DetailRow label="Claim Sent" value={charge.ClaimSent} />
-                <DetailRow label="Claim Sent Date" value={charge.ClaimSentDate} />
+                <DetailRow label="Claim Sent Date" value={formatDateOnly(charge.ClaimSentDate)} />
                 <DetailRow label="ICN Number" value={charge.ICNNumber} />
                 <DetailRow label="ICN Number (Secondary)" value={charge.ICNNumberSecondary} />
                 <DetailRow label="Invoice ID" value={charge.InvoiceId} />
@@ -1231,9 +1232,9 @@ export default function ChargeDetailsPage() {
                 <DetailRow label="Company Type" value={charge.PrimaryCompanyType} />
                 <DetailRow label="Policy No" value={charge.PrimaryPolicyNo} />
                 <DetailRow label="Policy Holder Name" value={charge.PrimaryPolicyHolderName} />
-                <DetailRow label="Policy Holder DOB" value={charge.PrimaryPolicyHolderDob} />
+                <DetailRow label="Policy Holder DOB" value={formatDateOnly(charge.PrimaryPolicyHolderDob)} />
                 <DetailRow label="Policy Holder Relation" value={charge.PrimaryPolicyHolderRelation} />
-                <DetailRow label="Sent Date" value={charge.PrimarySentDate} />
+                <DetailRow label="Sent Date" value={formatDateOnly(charge.PrimarySentDate)} />
                 <DetailRow label="Prior Auth #" value={charge.PrimaryPriorAuthorizationNumber} />
               </CardContent>
             </Card>
@@ -1252,9 +1253,9 @@ export default function ChargeDetailsPage() {
                 <DetailRow label="Company Type" value={charge.SecondaryInsuranceCompanyType} />
                 <DetailRow label="Policy No" value={charge.SecondaryPolicyNo} />
                 <DetailRow label="Policy Holder Name" value={charge.SecondaryPolicyHolderName} />
-                <DetailRow label="Policy Holder DOB" value={charge.SecondaryPolicyHolderDOB} />
+                <DetailRow label="Policy Holder DOB" value={formatDateOnly(charge.SecondaryPolicyHolderDOB)} />
                 <DetailRow label="Policy Holder Relation" value={charge.SecondaryPolicyHolderRelation} />
-                <DetailRow label="Sent Date" value={charge.SecondarySentDate} />
+                <DetailRow label="Sent Date" value={formatDateOnly(charge.SecondarySentDate)} />
                 <DetailRow label="Prior Auth #" value={charge.SecondaryPriorAuthorizationNumber} />
               </CardContent>
             </Card>
@@ -1423,7 +1424,7 @@ export default function ChargeDetailsPage() {
             </Card>
 
             {/* Interactive Notes Section */}
-            <Card className="md:col-span-2">
+            <Card className="md:col-span-2" id="notes">
               <CardHeader className="pb-3 flex flex-row items-center justify-between gap-2">
                 <div>
                   <CardTitle className="flex items-center gap-2 text-base">
@@ -1498,14 +1499,14 @@ export default function ChargeDetailsPage() {
                               <td className="px-3 py-2 align-top text-xs text-muted-foreground">
                                 {n.CreatedBy}
                               </td>
-                              <td className="px-3 py-2 align-top text-xs text-muted-foreground">
-                                {n.CreatedDate ? new Date(n.CreatedDate).toLocaleString() : "-"}
+                              <td className="px-3 py-2 align-top text-xs text-muted-foreground tabular-nums whitespace-nowrap">
+                                {formatDateOnly(n.CreatedDate)}
                               </td>
                               <td className="px-3 py-2 align-top text-xs text-muted-foreground">
                                 {n.ModifiedBy ? n.ModifiedBy : "-"}
                               </td>
-                              <td className="px-3 py-2 align-top text-xs text-muted-foreground">
-                                {n.ModifiedDate ? new Date(n.ModifiedDate).toLocaleString() : "-"}
+                              <td className="px-3 py-2 align-top text-xs text-muted-foreground tabular-nums whitespace-nowrap">
+                                {formatDateOnly(n.ModifiedDate)}
                               </td>
                               {
                                 !isViewer ?
@@ -1595,8 +1596,8 @@ export default function ChargeDetailsPage() {
                 <DetailRow label="Record ID" value={charge.Id} />
                 <DetailRow label="Charge ID" value={charge.ChargeId} />
                 <DetailRow label="Charge UID" value={charge.ChargeUId} />
-                <DetailRow label="Created Date" value={charge.CreatedDate?.toString()} />
-                <DetailRow label="Created At" value={charge.CreatedDate?.toString()} />
+                <DetailRow label="Created Date" value={formatDateOnly(charge.CreatedDate)} />
+                <DetailRow label="Created At" value={formatDateOnly(charge.CreatedDate)} />
                 <DetailRow label="Deleted" value={charge.Deleted} />
               </CardContent>
             </Card>

@@ -1,7 +1,7 @@
 import { PrismaClient } from "@prisma/client";
 
 // Create a single shared PrismaClient instance for the whole backend.
-// This connects to the SQL Server database defined by DATABASE_URL in .env.
+// Connects to SQL Server using DATABASE_URL from .env (see prisma/schema.prisma datasource).
 export const prisma = new PrismaClient();
 
 

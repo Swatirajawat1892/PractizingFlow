@@ -41,6 +41,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { formatDateOnly } from "@/lib/date";
 import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Calendar as CalendarComponent } from "@/components/ui/calendar";
@@ -767,7 +768,7 @@ export default function DenialsPage() {
                       <TableCell className="font-medium">{d.ClaimId || "-"}</TableCell>
                       <TableCell>{d.PatientName || "-"}</TableCell>
                       <TableCell className="max-w-[150px] truncate">{d.PrimaryInsuranceCompanyName || "-"}</TableCell>
-                      <TableCell>{d.DosDate || "-"}</TableCell>
+                      <TableCell className="tabular-nums whitespace-nowrap">{formatDateOnly(d.DosDate)}</TableCell>
                       <TableCell className="text-right font-medium text-red-600">
                         {formatCurrency(parseFloat((d.DenialAmount ?? 0).toString()))}
                       </TableCell>

@@ -8,16 +8,19 @@ const database = (process.env.DB_NAME || "").trim();
 const port = process.env.DB_PORT ? Number(process.env.DB_PORT) : undefined;
 const encrypt = process.env.DB_ENCRYPT === "true";
 const trustCert = process.env.DB_TRUST_SERVER_CERTIFICATE === "true";
+// Native Client 11 is often absent on newer installs; ODBC 18 matches typical sqlcmd / Prisma TLS behavior.
+const odbcDriver =
+  (process.env.DB_ODBC_DRIVER || "{ODBC Driver 18 for SQL Server}").trim();
 
 if (!server || !database) {
   throw new Error(
-    "[sqldb] Missing DB_SERVER or DB_NAME in .env. Example: DB_SERVER=DESKTOP-3R69V2D DB_NAME=PI_SARB_CLINIC"
+    "[sqldb] Missing DB_SERVER or DB_NAME in .env. Example: DB_SERVER=DESKTOP-K8BS4DU DB_NAME=PI_SER_Clinic"
   );
 }
 
 // Explicit ODBC-style connection string for msnodesqlv8 (avoids internal build quirks).
 const connectionString =
-  `Driver={SQL Server Native Client 11.0};Server=${server}${port != null ? `,${port}` : ""};Database=${database};Trusted_Connection=yes;Encrypt=${encrypt ? "yes" : "no"}` +
+  `Driver=${odbcDriver};Server=${server}${port != null ? `,${port}` : ""};Database=${database};Trusted_Connection=yes;Encrypt=${encrypt ? "yes" : "no"}` +
   (trustCert ? ";TrustServerCertificate=yes" : "");
 
 const config = {

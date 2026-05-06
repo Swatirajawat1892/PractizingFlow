@@ -8,13 +8,18 @@ import NoPermission from "@/pages/no-permission";
 import Dashboard from "@/pages/dashboard";
 import ChargesPage from "@/pages/charges";
 import ChargeDetailsPage from "@/pages/charge-details";
+import ChargeTimelinePage from "@/pages/charge-timeline";
 import DenialsPage from "@/pages/denials";
 import NoPaymentReceivedPage from "@/pages/no-payment-received";
+import TaskManagerPage from "@/pages/task-manager";
 import CarcRarcPage from "@/pages/carc-rarc";
 import DenialRulesPage from "@/pages/denial-rules";
 import AIDenialAssistant from "@/pages/ai-denial-assistant";
 import UsersPage from "@/pages/users";
 import SettingsPage from "@/pages/settings";
+import TicketsPage from "@/pages/tickets";
+import TicketDetailsPage from "@/pages/ticket-details";
+import AdminPendingWriteOffsPage from "@/pages/admin-pending-write-offs";
 import Login from "@/pages/login";
 import ForgotPassword from "@/pages/forgot-password";
 import ResetPassword from "@/pages/reset-password";
@@ -86,9 +91,14 @@ function Router() {
         <ProtectedRoute path="/" component={Dashboard} />
         <ProtectedRoute path="/charges" component={ChargesPage} />
         <ProtectedRoute path="/charges/:id" component={ChargeDetailsPage} />
+        <ProtectedRoute path="/charges/:id/timeline" component={ChargeTimelinePage} />
+        <ProtectedRoute path="/task-manager" component={TaskManagerPage} />
         <ProtectedRoute path="/denials" component={DenialsPage} />
         <ProtectedRoute path="/no-payment-received" component={NoPaymentReceivedPage} />
         <ProtectedRoute path="/ai-assistant" component={AIDenialAssistant} />
+        <ProtectedRoute path="/tickets" component={TicketsPage} />
+        <ProtectedRoute path="/tickets/:id" component={TicketDetailsPage} />
+        <ProtectedRoute path="/admin/pending-write-offs" component={AdminPendingWriteOffsPage} />
         <ProtectedRoute path="/carc-rarc" component={CarcRarcPage} />
         <ProtectedRoute path="/denial-rules" component={DenialRulesPage} />
         <ProtectedRoute path="/users" component={UsersPage} />

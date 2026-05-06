@@ -5,15 +5,22 @@
   "license": "MIT",
   "scripts": {
     "dev:client": "vite dev --port 4000",
-    "dev": "cross-env NODE_ENV=development tsx server/index.ts",
+    "dev": "cross-env NODE_ENV=development NODE_OPTIONS=--max-old-space-size=8192 tsx server/index.ts",
     "build": "tsx script/build.ts",
     "start": "cross-env NODE_ENV=production node dist/index.js",
     "check": "tsc",
     "prisma:pull": "prisma db pull",
     "prisma:generate": "prisma generate",
-    "db:seed": "prisma db seed"
+    "db:seed": "prisma db seed",
+    "smoke:db": "tsx script/smoke-db.ts",
+    "temporal:workflow": "tsx script/smoke-temporal-workflow.ts",
+    "temporal:docker-ports": "powershell -NoProfile -ExecutionPolicy Bypass -File ./script/temporal-docker-ports.ps1",
+    "sql:restart-and-verify": "powershell -NoProfile -ExecutionPolicy Bypass -File ./script/windows-restart-sql-and-smoke.ps1"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1042.0",
+    "@aws-sdk/lib-storage": "^3.1042.0",
+    "@aws-sdk/s3-request-presigner": "^3.1042.0",
     "@hookform/resolvers": "^3.10.0",
     "@jridgewell/trace-mapping": "^0.3.25",
     "@prisma/client": "^5.22.0",
@@ -45,6 +52,7 @@
     "@radix-ui/react-toggle-group": "^1.1.11",
     "@radix-ui/react-tooltip": "^1.2.8",
     "@tanstack/react-query": "^5.60.5",
+    "@temporalio/client": "^1.16.1",
     "@types/bcryptjs": "^2.4.6",
     "@types/memoizee": "^0.4.12",
     "bcryptjs": "^3.0.3",

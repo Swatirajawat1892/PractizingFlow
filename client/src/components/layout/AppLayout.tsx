@@ -6,7 +6,6 @@ import {
   Settings, 
   LogOut, 
   Menu,
-  Bell,
   Search,
   ShieldAlert,
   FileText,
@@ -15,7 +14,10 @@ import {
   Link2,
   Scale,
   Bot,
-  Wallet
+  Wallet,
+  ClipboardList,
+  Ticket,
+  Inbox,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -31,6 +33,7 @@ import { useState } from "react";
 import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
 import { useAuth } from "@/hooks/useAuth";
 import { usePermissions } from "@/hooks/usePermissions";
+import { NotificationBell } from "@/components/layout/NotificationBell";
 
 interface SidebarProps {
   className?: string;
@@ -44,11 +47,14 @@ function SidebarContent({ className }: SidebarProps) {
     { href: "/", icon: LayoutDashboard, label: "Dashboard" },
     { href: "/ai-assistant", icon: Bot, label: "AI Assistant" },
     { href: "/charges", icon: FileText, label: "Charges & Denials" },
+    { href: "/task-manager", icon: ClipboardList, label: "Task Manager" },
+    { href: "/tickets", icon: Ticket, label: "Tickets" },
     { href: "/denials", icon: AlertTriangle, label: "Denials Workbench" },
     { href: "/no-payment-received", icon: Wallet, label: "No Payment Received" },
     { href: "/carc-rarc", icon: Database, label: "CARC/RARC Master" },
     { href: "/denial-rules", icon: Scale, label: "Denial Rules" },
     { href: "/users", icon: Users, label: "User Management" },
+    { href: "/admin/pending-write-offs", icon: Inbox, label: "Pending Write Off's" },
     { href: "/settings", icon: Settings, label: "Settings" },
   ];
 
@@ -138,9 +144,9 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
         </Sheet>
       </div>
 
-      <div className="flex-1 flex flex-col min-w-0">
-        {/* Header */}
-        <header className="h-16 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 px-6 flex items-center justify-between sticky top-0 z-10">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0">
+        {/* Header — z above page content (e.g. sticky table columns) so it never appears “under” scrolled UI */}
+        <header className="h-16 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 px-6 flex items-center justify-between sticky top-0 z-[100]">
           <div className="flex items-center gap-4">
             <Sheet>
               <SheetTrigger asChild className="md:hidden">
@@ -159,9 +165,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="flex items-center gap-4">
-            <Button variant="ghost" size="icon" className="text-muted-foreground hover:text-foreground">
-              <Bell className="h-5 w-5" />
-            </Button>
+            <NotificationBell />
             <div className="h-6 w-px bg-border mx-1" />
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -197,7 +201,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <main className="flex-1 p-6 overflow-auto">
+        <main className="flex-1 min-h-0 p-6 overflow-auto">
           <div className="max-w-7xl mx-auto animate-in fade-in-50 duration-500">
             {children}
           </div>

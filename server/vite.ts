@@ -32,6 +32,20 @@ export async function setupVite(server: Server, app: Express) {
   app.use(vite.middlewares);
 
   app.use("*", async (req, res, next) => {
+    const pathOnly = req.originalUrl.split("?")[0] ?? "";
+    if (pathOnly.startsWith("/api")) {
+      if (!res.headersSent) {
+        res.status(404).type("application/json").json({ message: "API route not found", path: req.originalUrl });
+      }
+      return;
+    }
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      if (!res.headersSent) {
+        res.status(404).type("text/plain").send(`${req.method} ${pathOnly} — not found`);
+      }
+      return;
+    }
+
     const url = req.originalUrl;
 
     try {

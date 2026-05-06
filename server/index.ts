@@ -2,13 +2,27 @@ import "dotenv/config";
 import express, { type Request, type Response, type NextFunction } from "express";
 import http from "http";
 import crypto from "crypto";
+import path from "path";
+import fs from "fs";
+import multer from "multer";
+import { Connection, WorkflowClient } from "@temporalio/client";
 
 import { serveStatic } from "./static";
 import { setupVite } from "./vite";
 import { connectDB } from "./sqldb";
 import { prisma } from "./prisma";
+import { uploadToS3, getPresignedUrl, ticketAttachmentKey } from "./s3";
+import {
+  TicketService,
+  ensureSystemTicketAttachmentTable,
+  loadAdminApproversForWriteOff,
+} from "./tickets/ticketService";
+import { TICKET_LIFECYCLE_STATUSES, normalizeLegacyTicketStatus } from "../shared/systemTicketStatus";
 import { buildForgotPasswordEmail, buildPasswordResetEmail, buildTemporaryPasswordEmail, sendEmail } from "./email";
+import { Prisma } from "@prisma/client";
 import type { ChargesReportData, PZ_User } from "@prisma/client";
+
+const TICKET_LIFECYCLE_STATUS_SET = new Set<string>(TICKET_LIFECYCLE_STATUSES as readonly string[]);
 
 // Ensure BigInt values from SQL Server (e.g. Id bigint) can be safely JSON-serialized
 // without per-record mapping. Values are converted to numbers when safe, otherwise strings.
@@ -32,6 +46,7 @@ interface AuthUser {
   firstName: string | null;
   lastName: string | null;
   role: string | null;
+  positionId: number | null;
   isActive: boolean | null;
   isApproved: boolean | null;
   mustChangePassword: boolean | null;
@@ -59,10 +74,13 @@ function mapUserRecord(user: PZ_User & { PZ_UserRole?: { PZ_Role?: { RoleName: s
       ? user.PZ_UserRole[0]?.PZ_Role?.RoleName ?? null
       : null;
 
+  // Business rule: PositionId == 3 is Admin
+  const isPositionAdmin = Number(user.PositionId) === 3;
+
   const role =
     primaryRole && typeof primaryRole === "string" && primaryRole.trim() !== ""
       ? primaryRole.trim()
-      : user.IsAdmin
+      : user.IsAdmin || isPositionAdmin
         ? "Admin"
         : "Viewer";
 
@@ -73,12 +91,72 @@ function mapUserRecord(user: PZ_User & { PZ_UserRole?: { PZ_Role?: { RoleName: s
     firstName: user.FirstName,
     lastName: user.LastName,
     role,
+    positionId: Number.isFinite(Number(user.PositionId)) ? Number(user.PositionId) : null,
     isActive: user.Active,
     // For now we treat all active users as approved and unlocked unless hidden
     isApproved: !(user.IsHide ?? false),
     mustChangePassword: false,
     isLocked: user.IsHide ?? false,
   };
+}
+
+/** Tickets in manager-review with no assignee rows never show for managers; repair uses raw SQL (reliable on SQL Server). */
+async function repairStuckAwaitingManagerHandoffs(): Promise<void> {
+  try {
+    const stuckRows = await prisma.$queryRaw<{ Id: number }[]>`
+      SELECT TOP (25) t.Id
+      FROM dbo.SystemTicket t
+      WHERE (
+          t.Status = N'WAITING_FOR_USER'
+          OR t.Status = N'NEEDS_REVIEW'
+          OR t.Status = N'ESCALATED'
+        )
+        AND (
+          t.AutomationStatus = N'AWAITING_MANAGER_REVIEW'
+          OR (t.AutomationStatus = N'COMPLETED' AND t.TemporalWorkflowId IS NOT NULL)
+        )
+        AND NOT EXISTS (SELECT 1 FROM dbo.SystemTicketAssignee a WHERE a.TicketId = t.Id)
+      ORDER BY t.UpdatedAt DESC
+    `;
+    for (const raw of stuckRows ?? []) {
+      const tid = Number((raw as { Id: number }).Id);
+      if (!Number.isFinite(tid) || tid < 1) continue;
+      await TicketService.ensureDenialManagersAfterOhidHandoff(prisma, tid);
+    }
+  } catch (e) {
+    console.warn("[Tickets] repairStuckAwaitingManagerHandoffs:", (e as Error)?.message ?? String(e));
+  }
+}
+
+/** Find ticket by workflow id even when casing differs (e.g. `ohId-login-…` vs `ohid-login-…`). */
+async function resolveSystemTicketIdByTemporalWorkflowId(
+  workflowId: string,
+  runId?: string | null,
+): Promise<number | null> {
+  const wf = String(workflowId ?? "").trim();
+  if (!wf) return null;
+  const rid = runId && String(runId).trim() ? String(runId).trim() : null;
+  try {
+    const rows = rid
+      ? await prisma.$queryRaw<{ Id: number }[]>(Prisma.sql`
+          SELECT TOP (1) t.Id
+          FROM dbo.SystemTicket t
+          WHERE LOWER(LTRIM(RTRIM(t.TemporalWorkflowId))) = LOWER(LTRIM(RTRIM(${wf})))
+            AND (t.TemporalRunId = ${rid} OR t.TemporalRunId IS NULL)
+          ORDER BY CASE WHEN t.TemporalRunId = ${rid} THEN 0 ELSE 1 END, t.UpdatedAt DESC
+        `)
+      : await prisma.$queryRaw<{ Id: number }[]>`
+          SELECT TOP (1) t.Id
+          FROM dbo.SystemTicket t
+          WHERE LOWER(LTRIM(RTRIM(t.TemporalWorkflowId))) = LOWER(LTRIM(RTRIM(${wf})))
+          ORDER BY t.UpdatedAt DESC
+        `;
+    const id = Number(rows?.[0]?.Id);
+    return Number.isFinite(id) && id > 0 ? id : null;
+  } catch (e) {
+    console.warn("[Tickets] resolveSystemTicketIdByTemporalWorkflowId:", (e as Error)?.message ?? String(e));
+    return null;
+  }
 }
 
 async function verifyPassword(user: PZ_User, plainPassword: string): Promise<boolean> {
@@ -174,15 +252,47 @@ app.use(
 
 app.use(express.urlencoded({ extended: false }));
 
-export function log(message: string, source = "express") {
-  const formattedTime = new Date().toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: true,
-  });
+/** Local disk uploads legacy path (kept for any non-ticket static assets). */
+const UPLOADS_ROOT = path.resolve(import.meta.dirname, "..", "uploads");
+app.use("/uploads", express.static(UPLOADS_ROOT));
 
-  // console.log(`${formattedTime} [${source}] ${message}`);
+/** Ticket attachments go to S3 — use memory storage so we get a Buffer to stream. */
+const ticketAttachmentUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 15 * 1024 * 1024, files: 5 },
+});
+
+async function loadUserDisplayMap(userIds: number[]) {
+  const ids = Array.from(new Set(userIds.filter((n) => Number.isFinite(n))));
+  if (ids.length === 0) return new Map<number, { id: number; name: string; userName: string | null; email: string | null }>();
+
+  const rows = await prisma.$queryRaw<
+    { Id: number; FirstName: string | null; LastName: string | null; UserName: string | null; Email: string | null }[]
+  >(
+    Prisma.sql`
+      SELECT Id, FirstName, LastName, UserName, Email
+      FROM dbo.PZ_User
+      WHERE Id IN (${Prisma.join(ids)})
+    `,
+  );
+
+  const byId = new Map<number, { id: number; name: string; userName: string | null; email: string | null }>();
+  for (const u of rows ?? []) {
+    const name = [u.FirstName, u.LastName].filter(Boolean).join(" ").trim();
+    byId.set(u.Id, {
+      id: u.Id,
+      name: name || u.UserName || u.Email || `User ${u.Id}`,
+      userName: u.UserName ?? null,
+      email: u.Email ?? null,
+    });
+  }
+  return byId;
+}
+
+export function log(message: string, source = "express") {
+  void message;
+  void source;
+  // Intentionally quiet: some callers append full JSON bodies (API responses).
 }
 
 // Basic request logging for API routes
@@ -235,7 +345,7 @@ async function requireAdmin(req: Request, res: Response): Promise<AuthUser | nul
     res.status(401).json({ message: "Unauthenticated" });
     return null;
   }
-  if (user.role !== "Admin") {
+  if (user.role !== "Admin" && user.positionId !== 3) {
     res.status(403).json({ message: "Admin access required" });
     return null;
   }
@@ -2504,10 +2614,15 @@ app.get("/api/charges", async (req, res) => {
   const user = await requireAuth(req, res);
   if (!user) return;
 
-  const { page, pageSize, search, status } = req.query;
+  const { page, pageSize, search, status, reasonCode } = req.query;
+  const reasonCodeQuery =
+    (typeof reasonCode === "string" ? reasonCode : undefined) ??
+    (typeof (req.query as any).reasoncode === "string"
+      ? (req.query as any).reasoncode
+      : undefined);
 
   // If any pagination/filter query params are present, return a paginated response
-  if (page || pageSize || search || status) {
+  if (page || pageSize || search || status || reasonCodeQuery) {
     const pageNum = Number(page) > 0 ? Number(page) : 1;
     const limit = Number(pageSize) > 0 ? Number(pageSize) : 25;
     const skip = (pageNum - 1) * limit;
@@ -2521,6 +2636,12 @@ app.get("/api/charges", async (req, res) => {
       where.Denial = "No";
     }
     where.Deleted="NO";
+
+    // Filter by exact reason code (e.g. PR27)
+    if (typeof reasonCodeQuery === "string" && reasonCodeQuery.trim() !== "") {
+      where.ReasonCode1 = reasonCodeQuery.trim();
+    }
+
     // Search filter on a few key columns
     if (typeof search === "string" && search.trim() !== "") {
       const q = search.trim();
@@ -2667,7 +2788,12 @@ app.get("/api/charges/export", async (req, res) => {
   const user = await requireAuth(req, res);
   if (!user) return;
 
-  const { search, status } = req.query;
+  const { search, status, reasonCode } = req.query;
+  const reasonCodeQuery =
+    (typeof reasonCode === "string" ? reasonCode : undefined) ??
+    (typeof (req.query as any).reasoncode === "string"
+      ? (req.query as any).reasoncode
+      : undefined);
 
   const where: any = {
     Deleted: "NO",
@@ -2678,6 +2804,11 @@ app.get("/api/charges/export", async (req, res) => {
     where.Denial = "Yes";
   } else if (status === "paid") {
     where.Denial = "No";
+  }
+
+  // Filter by exact reason code (e.g. PR27)
+  if (typeof reasonCodeQuery === "string" && reasonCodeQuery.trim() !== "") {
+    where.ReasonCode1 = reasonCodeQuery.trim();
   }
 
   // Search filter on a few key columns
@@ -2739,6 +2870,2043 @@ app.get("/api/charges/:id", async (req, res) => {
   } catch (err) {
     //console.log("Error in /api/charges/:id:", err);
     return res.status(500).json({ message: "Failed to load charge" });
+  }
+});
+
+/** Parse workflow id / run id from medicate availability upstream JSON (shape varies by service version). */
+function extractTemporalIdsFromMediateResponse(parsed: unknown): {
+  temporalWorkflowId: string | null;
+  temporalRunId: string | null;
+} {
+  if (!parsed || typeof parsed !== "object") return { temporalWorkflowId: null, temporalRunId: null };
+  const o = parsed as Record<string, unknown>;
+  const temporalWorkflowId =
+    typeof o.workflowId === "string"
+      ? o.workflowId
+      : typeof o.temporalWorkflowId === "string"
+        ? o.temporalWorkflowId
+        : null;
+  let temporalRunId: string | null =
+    typeof o.runId === "string"
+      ? o.runId
+      : typeof o.temporalRunId === "string"
+        ? o.temporalRunId
+        : null;
+  if (!temporalRunId && o.temporal && typeof o.temporal === "object") {
+    const t = o.temporal as Record<string, unknown>;
+    if (typeof t.runId === "string") temporalRunId = t.runId;
+  }
+  return { temporalWorkflowId, temporalRunId };
+}
+
+function stripInternalMediateFields(body: Record<string, unknown>): Record<string, unknown> {
+  const { chargesReportDataId: _omitCrd, chargeId: _omitChg, ...rest } = body;
+  return rest;
+}
+
+// Proxy: medicate availability check (avoids browser CORS issues)
+app.post("/api/medicate-availability-check", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const createdById = Number(user.id);
+  if (!Number.isFinite(createdById)) {
+    return res.status(401).json({ message: "Invalid session user id" });
+  }
+
+  const rawBody = (req.body ?? {}) as Record<string, unknown>;
+  const upstreamJson = stripInternalMediateFields(rawBody);
+
+  const rawChargeId = rawBody.chargesReportDataId ?? rawBody.chargeId;
+  const chargesReportNum =
+    rawChargeId === undefined || rawChargeId === null || rawChargeId === ""
+      ? NaN
+      : Number(rawChargeId);
+
+  let patientId: number | null = null;
+  let claimId: number | null = null;
+  let ticketMetadata: Record<string, unknown> | undefined;
+  if (Number.isFinite(chargesReportNum)) {
+    ticketMetadata = { chargesReportDataId: chargesReportNum };
+    try {
+      const charge = await prisma.chargesReportData.findUnique({
+        where: { Id: BigInt(chargesReportNum) },
+        select: { PatientId: true, ClaimId: true },
+      });
+      patientId = charge?.PatientId ?? null;
+      claimId = charge?.ClaimId ?? null;
+    } catch {
+      patientId = null;
+      claimId = null;
+    }
+  }
+
+  let ticketRow: Awaited<ReturnType<typeof TicketService.createSystemTicket>> | null = null;
+  try {
+    ticketRow = await TicketService.createSystemTicket(prisma, {
+      createdById,
+      patientId,
+      claimId,
+      metadata: ticketMetadata,
+    });
+  } catch (err) {
+    console.error("System ticket create failed:", err);
+    const msg = err instanceof Error ? err.message : String(err);
+    return res.status(500).json({ message: "Failed to create system ticket", error: msg });
+  }
+  const ticketId = ticketRow.Id;
+
+  let upstream: Awaited<ReturnType<typeof fetch>>;
+  try {
+    upstream = await fetch("http://localhost:3012/medicate-availability-check", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(upstreamJson),
+    });
+  } catch (err) {
+    console.error("Error proxying /api/medicate-availability-check:", err);
+    const msg = err instanceof Error ? err.message : String(err);
+    const failed = await TicketService.markFailed(prisma, ticketId, msg);
+    const ticket = TicketService.toPublic(failed);
+    return res.status(502).json({ message: "Failed to reach medicate availability service", ticket });
+  }
+
+  const bodyText = await upstream.text();
+  const contentType = upstream.headers.get("content-type") || "";
+
+  let parsed: unknown = null;
+  if (contentType.includes("application/json")) {
+    try {
+      parsed = JSON.parse(bodyText);
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!upstream.ok) {
+    const errMsg =
+      parsed && typeof parsed === "object" && typeof (parsed as { message?: unknown }).message === "string"
+        ? String((parsed as { message: string }).message)
+        : bodyText.slice(0, 2000) || upstream.statusText || "Workflow start failed";
+    const failed = await TicketService.markFailed(prisma, ticketId, errMsg);
+    const ticket = TicketService.toPublic(failed);
+
+    if (parsed && typeof parsed === "object") {
+      return res.status(upstream.status).json({ ...(parsed as Record<string, unknown>), ticket });
+    }
+    res.status(upstream.status);
+    res.setHeader("Content-Type", "application/json");
+    return res.json({ message: errMsg, ticket });
+  }
+
+  const { temporalWorkflowId, temporalRunId } = extractTemporalIdsFromMediateResponse(parsed);
+  const attached = await TicketService.attachWorkflow(prisma, ticketId, temporalWorkflowId, temporalRunId);
+  const ticketOut = TicketService.toPublic(attached);
+
+  if (parsed && typeof parsed === "object") {
+    return res.status(upstream.status).json({ ...(parsed as Record<string, unknown>), ticket: ticketOut });
+  }
+
+  res.status(upstream.status);
+  res.setHeader("Content-Type", "application/json");
+  return res.json({ raw: bodyText, ticket: ticketOut });
+});
+
+// --- System Tickets ---
+app.get("/api/tickets", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const limitRaw = typeof req.query.limit === "string" ? req.query.limit.trim() : "";
+  const limitParsed = limitRaw ? Number(limitRaw) : 100;
+  const limit = Number.isFinite(limitParsed)
+    ? Math.min(Math.max(limitParsed, 1), 500)
+    : 100;
+
+  const userId = Number(user.id);
+  const isAdmin = user.positionId === 3;
+  const isManager = user.positionId === 5;
+
+  if (!isAdmin && !isManager) {
+    return res.status(403).json({ message: "Access denied" });
+  }
+
+  try {
+    await repairStuckAwaitingManagerHandoffs();
+
+    let assigneeTicketIds: number[] = [];
+
+    if (isManager) {
+      if (!Number.isFinite(userId)) {
+        return res.status(403).json({ message: "Invalid user access" });
+      }
+
+      const aRows = await prisma.$queryRaw<{ TicketId: number }[]>`
+        SELECT DISTINCT TicketId
+        FROM dbo.SystemTicketAssignee
+        WHERE UserId = ${userId}
+      `;
+
+      assigneeTicketIds = (aRows ?? [])
+        .map((r) => Number((r as any).TicketId))
+        .filter((n) => Number.isFinite(n));
+    }
+
+    const rows = await prisma.systemTicket.findMany({
+      take: limit,
+      where: isAdmin
+        ? undefined
+        : assigneeTicketIds.length
+          ? { Id: { in: assigneeTicketIds } }
+          : { Id: { in: [-1] } },
+      orderBy: { CreatedAt: "desc" },
+    });
+
+    const ticketIds = rows.map((r) => r.Id);
+    const assigneesByTicket = new Map<number, number[]>();
+
+    if (ticketIds.length) {
+      const allAssignees = await prisma.$queryRaw<
+        { TicketId: number; UserId: number }[]
+      >`
+        SELECT TicketId, UserId
+        FROM dbo.SystemTicketAssignee
+        WHERE TicketId IN (${Prisma.join(ticketIds)})
+      `;
+
+      for (const ar of allAssignees ?? []) {
+        const ticketId = Number((ar as any).TicketId);
+        const assignedUserId = Number((ar as any).UserId);
+
+        if (!Number.isFinite(ticketId) || !Number.isFinite(assignedUserId)) continue;
+
+        const current = assigneesByTicket.get(ticketId) ?? [];
+        current.push(assignedUserId);
+        assigneesByTicket.set(ticketId, current);
+      }
+    }
+
+    const createdByUserIds = rows
+      .map((r) => Number(r.CreatedById))
+      .filter((n) => Number.isFinite(n));
+
+    const assigneeUserIds = rows.flatMap((r) => assigneesByTicket.get(r.Id) ?? []);
+
+    const byId = await loadUserDisplayMap([
+      ...createdByUserIds,
+      ...assigneeUserIds,
+    ]);
+
+    return res.json({
+      data: rows.map((r) => {
+        const pub = TicketService.toPublic(r);
+
+        const createdBy = pub.createdById
+          ? byId.get(pub.createdById) ?? null
+          : null;
+
+        const assigneeIds = (assigneesByTicket.get(r.Id) ?? []).filter((n) =>
+          Number.isFinite(n),
+        );
+
+        const assignedUsers = assigneeIds
+          .map((id) => byId.get(id))
+          .filter(Boolean);
+
+        const assignedTo = assignedUsers[0] ?? null;
+
+        return {
+          ...pub,
+          createdBy,
+          assignedTo,
+          assignedUsers,
+        };
+      }),
+    });
+  } catch (err) {
+    console.error("Error in GET /api/tickets:", err);
+
+    const msg = err instanceof Error ? err.message : String(err);
+
+    return res.status(500).json({
+      message: "Failed to load tickets",
+      error: msg,
+    });
+  }
+});
+
+
+async function canAccessTicket(user: AuthUser, ticketId: number): Promise<boolean> {
+  // Admins (PositionId==3) can view all tickets.
+  if (user.positionId === 3 || user.role === "Admin") return true;
+  const userId = Number(user.id);
+  if (!Number.isFinite(userId)) return false;
+
+  const ticket = await prisma.systemTicket.findUnique({
+    where: { Id: ticketId },
+    select: { CreatedById: true },
+  });
+  if (!ticket) return false;
+  if (ticket.CreatedById === userId) return true;
+
+  try {
+    const csvRows = await prisma.$queryRaw<{ ok: number }[]>`
+      SELECT TOP 1 1 as ok
+      FROM dbo.SystemTicket
+      WHERE Id = ${ticketId}
+        AND ManagerIdsCsv IS NOT NULL
+        AND ',' + REPLACE(REPLACE(LTRIM(RTRIM(ManagerIdsCsv)), ' ', ''), ',', ',') + ','
+            LIKE '%,' + CAST(${userId} AS VARCHAR(20)) + ',%'
+    `;
+    if (Boolean(csvRows?.[0]?.ok)) return true;
+  } catch {
+    // ignore
+  }
+
+  // If assignment table exists, allow assignees to view.
+  try {
+    const assigneeRows = await prisma.$queryRaw<{ hasRow: number }[]>`
+      SELECT TOP 1 1 as hasRow FROM dbo.SystemTicketAssignee WHERE TicketId = ${ticketId} AND UserId = ${userId}
+    `;
+    return Boolean(assigneeRows?.[0]?.hasRow);
+  } catch {
+    return false;
+  }
+}
+
+/** Managers (PositionId 5), practice admins (PositionId 3), or role Admin may reassign tickets they can already access. */
+function canReassignSystemTicket(user: AuthUser): boolean {
+  return user.positionId === 5 || user.positionId === 3 || user.role === "Admin";
+}
+
+/** Must be registered before `GET /api/tickets/:id` or Express treats `writeoff-approvers` as an id. */
+app.get("/api/tickets/writeoff-approvers", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+  if (!canReassignSystemTicket(user)) return res.status(403).json({ message: "Forbidden" });
+  try {
+    const data = await loadAdminApproversForWriteOff(prisma);
+    return res.json({ data });
+  } catch (err) {
+    console.error("Error in GET /api/tickets/writeoff-approvers:", err);
+    return res.status(500).json({ message: "Failed to load write-off approvers" });
+  }
+});
+
+/** All tickets in WRITE_OFF (admin queue). Must be before `GET /api/tickets/:id`. */
+app.get("/api/tickets/pending-writeoffs", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+  if (!canAccessWriteOffAdminQueue(user)) return res.status(403).json({ message: "Forbidden" });
+
+  const viewerId = Number(user.id);
+  if (!Number.isFinite(viewerId) || viewerId < 1) return res.status(401).json({ message: "Unauthenticated" });
+
+  try {
+    const rows = await prisma.systemTicket.findMany({
+      where: { Status: "WRITE_OFF" },
+      orderBy: { UpdatedAt: "desc" },
+      take: 300,
+    });
+
+    const userIds = new Set<number>();
+    for (const r of rows) {
+      const cb = Number(r.CreatedById);
+      if (Number.isFinite(cb) && cb > 0) userIds.add(cb);
+      const meta = parseTicketMetaObject(r.Metadata);
+      for (const aid of parseWriteOffApproverIdsFromMeta(meta)) userIds.add(aid);
+      const rid = Number(meta.writeOffRequestedByUserId);
+      if (Number.isFinite(rid) && rid > 0) userIds.add(rid);
+    }
+
+    const byId = await loadUserDisplayMap(Array.from(userIds));
+
+    const data = rows.map((row) => {
+      const pub = TicketService.toPublic(row);
+      const meta = parseTicketMetaObject(row.Metadata);
+      const approverIds = parseWriteOffApproverIdsFromMeta(meta);
+      const writeOffApproverUserId = approverIds.length === 1 ? approverIds[0]! : null;
+      const reqById = Number(meta.writeOffRequestedByUserId);
+      const requestedByUserId = Number.isFinite(reqById) && reqById > 0 ? reqById : null;
+      const requestedByName =
+        typeof meta.writeOffRequestedByName === "string" && meta.writeOffRequestedByName.trim()
+          ? meta.writeOffRequestedByName.trim()
+          : requestedByUserId
+            ? (byId.get(requestedByUserId)?.name ?? null)
+            : null;
+      const requestedAt =
+        typeof meta.writeOffRequestedAt === "string" && meta.writeOffRequestedAt.trim()
+          ? meta.writeOffRequestedAt.trim()
+          : null;
+      const approverName =
+        approverIds.length > 0
+          ? approverIds.map((uid) => byId.get(uid)?.name ?? `User #${uid}`).join(", ")
+          : null;
+
+      const canViewerApprove = approverIds.length > 0 && approverIds.includes(viewerId);
+      const canViewerReject =
+        canViewerApprove || canAccessWriteOffAdminQueue(user);
+
+      return {
+        ...pub,
+        writeOffApproverUserIds: approverIds,
+        writeOffApproverUserId,
+        writeOffApproverName: approverName,
+        writeOffRequestedByUserId: requestedByUserId,
+        writeOffRequestedByName: requestedByName,
+        writeOffRequestedAt: requestedAt,
+        canViewerApprove,
+        canViewerReject,
+      };
+    });
+
+    return res.json({ data });
+  } catch (err) {
+    console.error("Error in GET /api/tickets/pending-writeoffs:", err);
+    return res.status(500).json({ message: "Failed to load pending write-offs" });
+  }
+});
+
+app.get("/api/tickets/:id", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) return res.status(400).json({ message: "Invalid ticket id" });
+
+  const allowed = await canAccessTicket(user, id);
+  if (!allowed) return res.status(403).json({ message: "Forbidden" });
+
+  const row = await prisma.systemTicket.findUnique({ where: { Id: id } });
+  if (!row) return res.status(404).json({ message: "Ticket not found" });
+
+  const statusNorm = normalizeLegacyTicketStatus(row.Status);
+  if (
+    (statusNorm === "WAITING_FOR_USER" || statusNorm === "ESCALATED") &&
+    (row.AutomationStatus === "AWAITING_MANAGER_REVIEW" || row.AutomationStatus === "COMPLETED") &&
+    row.TemporalWorkflowId
+  ) {
+    try {
+      const assigneeCount = await prisma.systemTicketAssignee.count({ where: { TicketId: id } });
+      if (assigneeCount === 0) {
+        await TicketService.ensureDenialManagersAfterOhidHandoff(prisma, id);
+      }
+    } catch (e) {
+      console.warn("[Tickets] GET /api/tickets/:id handoff repair:", (e as Error)?.message ?? String(e));
+    }
+  }
+
+  const createdById = Number(row.CreatedById);
+  // Assigned users are tracked via dbo.SystemTicketAssignee (many-to-many queue style).
+  // AssignedToId may be null, so prefer this list for UI display.
+  let assigneeRows: { UserId: number; LastActivityAt: Date | null; EscalatedAt: Date | null }[] = [];
+  try {
+    assigneeRows = await prisma.$queryRaw<
+      { UserId: number; LastActivityAt: Date | null; EscalatedAt: Date | null }[]
+    >`
+      SELECT UserId, LastActivityAt, EscalatedAt
+      FROM dbo.SystemTicketAssignee
+      WHERE TicketId = ${id}
+    `;
+  } catch {
+    try {
+      const basic = await prisma.$queryRaw<{ UserId: number }[]>`
+        SELECT UserId FROM dbo.SystemTicketAssignee WHERE TicketId = ${id}
+      `;
+      assigneeRows = (basic ?? []).map((r) => ({
+        UserId: Number((r as { UserId: number }).UserId),
+        LastActivityAt: null,
+        EscalatedAt: null,
+      }));
+    } catch {
+      assigneeRows = [];
+    }
+  }
+
+  const tableUserIds = assigneeRows.map((r) => Number(r.UserId)).filter((n) => Number.isFinite(n));
+  let assignedUserIds = tableUserIds.slice();
+
+  // Also merge denormalized CSV if present (some scripts populate ManagerIdsCsv).
+  const csv = String((row as any).ManagerIdsCsv ?? "").trim();
+  const csvIds = csv
+    ? csv
+        .split(",")
+        .map((s) => Number(s.trim()))
+        .filter((n) => Number.isFinite(n))
+    : [];
+  assignedUserIds = Array.from(new Set([...assignedUserIds, ...csvIds]));
+
+  const viewerId = Number(user.id);
+  if (Number.isFinite(viewerId) && viewerId > 0 && tableUserIds.includes(viewerId)) {
+    void TicketService.touchAssigneeActivity(prisma, id, viewerId).catch(() => undefined);
+  }
+
+  const byId = await loadUserDisplayMap([createdById, ...assignedUserIds].filter((n) => Number.isFinite(n)));
+
+  let metadataForClient: string | null = null;
+  try {
+    const mRows = await prisma.$queryRaw<{ Metadata: string | null }[]>`
+      SELECT Metadata FROM dbo.SystemTicket WHERE Id = ${id}
+    `;
+    metadataForClient = mRows?.[0]?.Metadata ?? null;
+  } catch {
+    metadataForClient = (row as { Metadata?: string | null }).Metadata ?? null;
+  }
+
+  return res.json({
+    ...row,
+    Status: normalizeLegacyTicketStatus(row.Status),
+    Metadata: metadataForClient,
+    MetadataJson: metadataForClient,
+    createdBy: Number.isFinite(createdById) ? byId.get(createdById) ?? null : null,
+    assignedTo: assignedUserIds.length ? byId.get(assignedUserIds[0]!) ?? null : null,
+    assignedUsers: assignedUserIds
+      .map((uid) => {
+        const info = byId.get(uid);
+        if (!info) return null;
+        const meta = assigneeRows.find((ar) => ar.UserId === uid);
+        return {
+          ...info,
+          assigneeEscalated: Boolean(meta?.EscalatedAt),
+          escalatedAt: meta?.EscalatedAt ? meta.EscalatedAt.toISOString() : null,
+          lastActivityAt: meta?.LastActivityAt != null ? meta.LastActivityAt.toISOString() : null,
+        };
+      })
+      .filter(Boolean),
+  });
+});
+
+app.get("/api/tickets/:id/history", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) return res.status(400).json({ message: "Invalid ticket id" });
+
+  const allowed = await canAccessTicket(user, id);
+  if (!allowed) return res.status(403).json({ message: "Forbidden" });
+
+  const rows = await prisma.systemTicketEvent.findMany({
+    where: { TicketId: id },
+    orderBy: { CreatedAt: "asc" },
+  });
+  return res.json(rows);
+});
+
+// Active users for reassignment picker (managers / admins with ticket access only).
+app.get("/api/tickets/:id/candidate-assignees", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id < 1) return res.status(400).json({ message: "Invalid ticket id" });
+
+  if (!canReassignSystemTicket(user)) return res.status(403).json({ message: "Forbidden" });
+  const allowed = await canAccessTicket(user, id);
+  if (!allowed) return res.status(403).json({ message: "Forbidden" });
+
+  const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
+
+  try {
+    // Empty search: list everyone (capped) so the picker is populated by default. With `q`, filter by name fields.
+    // POST /assign still requires an active, non-hidden target user.
+    const rows = await prisma.pZ_User.findMany({
+      where:
+        q.length > 0
+          ? {
+              OR: [
+                { FirstName: { contains: q } },
+                { LastName: { contains: q } },
+                { UserName: { contains: q } },
+                { Email: { contains: q } },
+              ],
+            }
+          : {},
+      select: { Id: true, FirstName: true, LastName: true, UserName: true, Email: true, Active: true, IsHide: true },
+      take: 300,
+      orderBy: [{ Active: "desc" }, { LastName: "asc" }, { FirstName: "asc" }, { Id: "asc" }],
+    });
+
+    const data = rows.map((u) => {
+      const name = [u.FirstName, u.LastName].filter(Boolean).join(" ").trim();
+      const hidden = u.IsHide === true;
+      const assignable = u.Active === true && !hidden;
+      return {
+        id: u.Id,
+        name: name || u.UserName || u.Email || `User ${u.Id}`,
+        userName: u.UserName ?? null,
+        email: u.Email ?? null,
+        active: u.Active === true,
+        assignable,
+      };
+    });
+
+    return res.json({ data });
+  } catch (err) {
+    console.error("Error in GET /api/tickets/:id/candidate-assignees:", err);
+    return res.status(500).json({ message: "Failed to load users" });
+  }
+});
+
+app.post("/api/tickets/:id/assign", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id < 1) return res.status(400).json({ message: "Invalid ticket id" });
+
+  if (!canReassignSystemTicket(user)) return res.status(403).json({ message: "Forbidden" });
+  const allowed = await canAccessTicket(user, id);
+  if (!allowed) return res.status(403).json({ message: "Forbidden" });
+
+  const body = (req.body ?? {}) as { assigneeUserId?: unknown };
+  const assigneeUserId = Number(body.assigneeUserId);
+  if (!Number.isFinite(assigneeUserId) || assigneeUserId < 1) {
+    return res.status(400).json({ message: "assigneeUserId is required and must be a positive number" });
+  }
+
+  const target = await prisma.pZ_User.findFirst({
+    where: {
+      Id: assigneeUserId,
+      Active: true,
+      OR: [{ IsHide: null }, { IsHide: false }],
+    },
+    select: { Id: true },
+  });
+  if (!target) {
+    return res.status(400).json({ message: "User not found or not eligible for assignment" });
+  }
+
+  const ticketRow = await prisma.systemTicket.findUnique({ where: { Id: id }, select: { Id: true } });
+  if (!ticketRow) return res.status(404).json({ message: "Ticket not found" });
+
+  const authorId = Number(user.id);
+  const authorName =
+    [user.firstName, user.lastName].filter(Boolean).join(" ").trim() ||
+    user.email ||
+    (Number.isFinite(authorId) ? `User ${authorId}` : "User");
+
+  try {
+    await TicketService.replaceAssignees(prisma, id, [assigneeUserId], {
+      reassignedById: Number.isFinite(authorId) ? authorId : 0,
+      reassignedByName: authorName,
+    });
+    return res.json({ ok: true });
+  } catch (err) {
+    console.error("Error in POST /api/tickets/:id/assign:", err);
+    const msg = err instanceof Error ? err.message : String(err);
+    return res.status(500).json({ message: "Failed to reassign ticket", error: msg });
+  }
+});
+
+function parseTicketMetaObject(json: string | null | undefined): Record<string, unknown> {
+  try {
+    if (!json) return {};
+    const p = JSON.parse(json);
+    if (p && typeof p === "object" && !Array.isArray(p)) return p as Record<string, unknown>;
+  } catch {
+    /* ignore */
+  }
+  return {};
+}
+
+/** Eligible write-off approver user ids from metadata (multi + legacy single). */
+function parseWriteOffApproverIdsFromMeta(meta: Record<string, unknown>): number[] {
+  const fromArr = meta.writeOffApproverUserIds;
+  if (Array.isArray(fromArr)) {
+    const nums = fromArr.map((x) => Number(x)).filter((n) => Number.isFinite(n) && n > 0);
+    return Array.from(new Set(nums)).sort((a, b) => a - b);
+  }
+  const single = Number(meta.writeOffApproverUserId);
+  if (Number.isFinite(single) && single > 0) return [single];
+  return [];
+}
+
+/** Merge write-off request fields into ticket metadata (pending approvers). */
+function mergeWriteOffRequestMetadata(
+  existingJson: string | null | undefined,
+  opts: { approverUserIds: number[]; byUserId: number; byName: string; requestNote?: string },
+): string {
+  const meta = parseTicketMetaObject(existingJson);
+  const sorted = Array.from(new Set(opts.approverUserIds.filter((n) => Number.isFinite(n) && n > 0))).sort(
+    (a, b) => a - b,
+  );
+  meta.writeOffApproverUserIds = sorted;
+  delete meta.writeOffApproverUserId;
+  meta.writeOffRequestedAt = new Date().toISOString();
+  meta.writeOffRequestedByUserId = opts.byUserId;
+  meta.writeOffRequestedByName = opts.byName;
+  const rn = typeof opts.requestNote === "string" ? opts.requestNote.trim().slice(0, 4000) : "";
+  if (rn.length > 0) meta.writeOffRequestNote = rn;
+  else delete meta.writeOffRequestNote;
+  delete meta.writeOffApprovedAt;
+  delete meta.writeOffApprovedByUserId;
+  delete meta.writeOffOutcome;
+  delete meta.writeOffRejectedAt;
+  delete meta.writeOffRejectedByUserId;
+  delete meta.writeOffRejectedByName;
+  delete meta.writeOffRejectReason;
+  return JSON.stringify(meta);
+}
+
+/** Clear pending write-off request and record rejection audit fields. */
+function mergeWriteOffRejectMetadata(
+  existingJson: string | null | undefined,
+  opts: { byUserId: number; byName: string; reason?: string },
+): string {
+  const meta = parseTicketMetaObject(existingJson);
+  delete meta.writeOffApproverUserId;
+  delete meta.writeOffApproverUserIds;
+  delete meta.writeOffRequestNote;
+  delete meta.writeOffRequestedAt;
+  delete meta.writeOffRequestedByUserId;
+  delete meta.writeOffRequestedByName;
+  delete meta.writeOffApprovedAt;
+  delete meta.writeOffApprovedByUserId;
+  meta.writeOffRejectedAt = new Date().toISOString();
+  meta.writeOffRejectedByUserId = opts.byUserId;
+  meta.writeOffRejectedByName = opts.byName;
+  const r = typeof opts.reason === "string" ? opts.reason.trim().slice(0, 2000) : "";
+  if (r.length > 0) meta.writeOffRejectReason = r;
+  else delete meta.writeOffRejectReason;
+  meta.writeOffOutcome = "rejected";
+  return JSON.stringify(meta);
+}
+
+/** Practice admins (PositionId 3) or global Admin role — write-off queue & reject (any ticket). */
+function canAccessWriteOffAdminQueue(user: AuthUser): boolean {
+  return user.positionId === 3 || user.role === "Admin";
+}
+
+/** Merge closure note into `SystemTicket.Metadata` JSON (COMPLETED / "Closed" flow). */
+function mergeSystemTicketMetadataWithClosureNote(
+  existingJson: string | null | undefined,
+  note: string,
+  closedBy: string,
+): string {
+  let meta: Record<string, unknown> = {};
+  try {
+    if (existingJson) {
+      const p = JSON.parse(existingJson);
+      if (p && typeof p === "object" && !Array.isArray(p)) meta = { ...(p as Record<string, unknown>) };
+    }
+  } catch {
+    /* invalid JSON — start fresh */
+  }
+  if (note.length > 0) {
+    meta.closureNote = note;
+    meta.closureNoteAt = new Date().toISOString();
+    meta.closureNoteBy = closedBy;
+  } else {
+    delete meta.closureNote;
+    delete meta.closureNoteAt;
+    delete meta.closureNoteBy;
+  }
+  return JSON.stringify(meta);
+}
+
+/** Managers / admins: set ticket lifecycle status (and optionally automation detail). */
+async function handleTicketStatusUpdate(req: Request, res: Response) {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+  if (!canReassignSystemTicket(user)) return res.status(403).json({ message: "Forbidden" });
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id < 1) return res.status(400).json({ message: "Invalid ticket id" });
+
+  const allowed = await canAccessTicket(user, id);
+  if (!allowed) return res.status(403).json({ message: "Forbidden" });
+
+  const body = (req.body ?? {}) as {
+    status?: unknown;
+    automationStatus?: unknown;
+    closureNote?: unknown;
+    writeOffApproverUserId?: unknown;
+    writeOffApproverUserIds?: unknown;
+    writeOffRequestNote?: unknown;
+  };
+  const nextStatus = typeof body.status === "string" ? body.status.trim() : "";
+  if (!nextStatus || !TICKET_LIFECYCLE_STATUS_SET.has(nextStatus)) {
+    return res.status(400).json({ message: "Invalid status", allowed: TICKET_LIFECYCLE_STATUSES });
+  }
+
+  let nextAutomation: string | null | undefined = undefined;
+  if (body.automationStatus !== undefined && body.automationStatus !== null) {
+    const a = typeof body.automationStatus === "string" ? body.automationStatus.trim() : "";
+    if (!a || a.length > 50) {
+      return res.status(400).json({ message: "automationStatus must be 1–50 characters when provided" });
+    }
+    nextAutomation = a;
+  }
+
+  const authorId = Number(user.id);
+  const authorName =
+    [user.firstName, user.lastName].filter(Boolean).join(" ").trim() ||
+    user.email ||
+    (Number.isFinite(authorId) ? `User ${authorId}` : "User");
+
+  const hasClosureKey = "closureNote" in body && typeof body.closureNote === "string";
+  const closureTrimmed = hasClosureKey ? String(body.closureNote).trim().slice(0, 4000) : "";
+  const applyClosureMetadata = nextStatus === "COMPLETED" && hasClosureKey;
+
+  try {
+    const ticketRows = await prisma.$queryRaw<
+      { Status: string; AutomationStatus: string; Metadata: string | null }[]
+    >`
+      SELECT Status, AutomationStatus, Metadata FROM dbo.SystemTicket WHERE Id = ${id}
+    `;
+    const ticket = ticketRows?.[0];
+    if (!ticket) return res.status(404).json({ message: "Ticket not found" });
+
+    if (normalizeLegacyTicketStatus(ticket.Status) === "WRITE_OFF" && nextStatus === "COMPLETED") {
+      return res.status(400).json({
+        message: 'Use "Approve write-off" on the ticket detail page to complete a write-off.',
+      });
+    }
+
+    let writeOffApproverIdsForMeta: number[] | undefined;
+    if (nextStatus === "WRITE_OFF") {
+      let ids: number[] = [];
+      if (Array.isArray(body.writeOffApproverUserIds)) {
+        ids = (body.writeOffApproverUserIds as unknown[])
+          .map((x) => Number(x))
+          .filter((n) => Number.isFinite(n) && n > 0);
+      } else if (body.writeOffApproverUserId !== undefined) {
+        const n = Number(body.writeOffApproverUserId);
+        if (Number.isFinite(n) && n > 0) ids = [n];
+      }
+      ids = Array.from(new Set(ids)).sort((a, b) => a - b);
+      if (ids.length === 0) {
+        return res.status(400).json({
+          message:
+            "writeOffApproverUserIds (non-empty array) or writeOffApproverUserId is required when status is WRITE_OFF",
+        });
+      }
+      const approvers = await loadAdminApproversForWriteOff(prisma);
+      const valid = new Set(approvers.map((a) => a.id));
+      if (!ids.every((uid) => valid.has(uid))) {
+        return res.status(400).json({ message: "One or more selected users are not eligible write-off approvers" });
+      }
+      writeOffApproverIdsForMeta = ids;
+    }
+
+    const resolvedAutomation = nextAutomation !== undefined ? nextAutomation : ticket.AutomationStatus;
+    const mergedMetaClosure =
+      applyClosureMetadata
+        ? mergeSystemTicketMetadataWithClosureNote(ticket.Metadata, closureTrimmed, authorName)
+        : undefined;
+    const writeOffRequestNoteRaw =
+      typeof body.writeOffRequestNote === "string" ? body.writeOffRequestNote.trim().slice(0, 4000) : "";
+    const mergedMetaWriteOff =
+      nextStatus === "WRITE_OFF" && writeOffApproverIdsForMeta !== undefined
+        ? mergeWriteOffRequestMetadata(ticket.Metadata, {
+            approverUserIds: writeOffApproverIdsForMeta,
+            byUserId: Number.isFinite(authorId) ? authorId : 0,
+            byName: authorName,
+            requestNote: writeOffRequestNoteRaw.length > 0 ? writeOffRequestNoteRaw : undefined,
+          })
+        : undefined;
+    const mergedMeta = mergedMetaClosure ?? mergedMetaWriteOff;
+
+    const statusAutoUnchanged =
+      ticket.Status === nextStatus && ticket.AutomationStatus === resolvedAutomation;
+    const curMeta = ticket.Metadata ?? "";
+    const metaChanged = mergedMeta !== undefined && mergedMeta !== curMeta;
+
+    if (statusAutoUnchanged) {
+      if (metaChanged) {
+        await prisma.$executeRaw`
+          UPDATE dbo.SystemTicket SET Metadata = ${mergedMeta}, UpdatedAt = SYSUTCDATETIME() WHERE Id = ${id}
+        `;
+        const row = await prisma.systemTicket.findUnique({ where: { Id: id } });
+        return res.json({ ok: true, ticket: row });
+      }
+      const row = await prisma.systemTicket.findUnique({ where: { Id: id } });
+      return res.json({ ok: true, unchanged: true, ticket: row });
+    }
+
+    await prisma.systemTicket.update({
+      where: { Id: id },
+      data: { Status: nextStatus, AutomationStatus: resolvedAutomation },
+    });
+    if (mergedMeta !== undefined) {
+      await prisma.$executeRaw`
+        UPDATE dbo.SystemTicket SET Metadata = ${mergedMeta}, UpdatedAt = SYSUTCDATETIME() WHERE Id = ${id}
+      `;
+    }
+
+    await TicketService.recordTimelineStatusChange(
+      prisma,
+      id,
+      { Status: ticket.Status, AutomationStatus: ticket.AutomationStatus },
+      { Status: nextStatus, AutomationStatus: resolvedAutomation },
+      {
+        reason: nextStatus === "WRITE_OFF" ? "write_off_requested" : "manual_status_update",
+        actorName: authorName,
+        closureNote: applyClosureMetadata && closureTrimmed.length > 0 ? closureTrimmed : null,
+        writeOffApproverUserId: null,
+        writeOffApproverUserIds: nextStatus === "WRITE_OFF" ? writeOffApproverIdsForMeta ?? null : null,
+        writeOffRequestNote:
+          nextStatus === "WRITE_OFF" && writeOffRequestNoteRaw.length > 0 ? writeOffRequestNoteRaw : null,
+      },
+    );
+
+    const row = await prisma.systemTicket.findUnique({ where: { Id: id } });
+    return res.json({ ok: true, ticket: row });
+  } catch (err) {
+    console.error("Error in /api/tickets/:id/status:", err);
+    const msg = err instanceof Error ? err.message : String(err);
+    return res.status(500).json({ message: "Failed to update status", error: msg });
+  }
+}
+
+app.patch("/api/tickets/:id/status", handleTicketStatusUpdate);
+app.post("/api/tickets/:id/status", handleTicketStatusUpdate);
+
+/** Only the metadata-designated approver may complete a WRITE_OFF ticket (→ COMPLETED). */
+app.post("/api/tickets/:id/writeoff/approve", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id < 1) return res.status(400).json({ message: "Invalid ticket id" });
+
+  const allowed = await canAccessTicket(user, id);
+  if (!allowed) return res.status(403).json({ message: "Forbidden" });
+
+  const viewerId = Number(user.id);
+  if (!Number.isFinite(viewerId) || viewerId < 1) return res.status(401).json({ message: "Unauthenticated" });
+
+  const authorName =
+    [user.firstName, user.lastName].filter(Boolean).join(" ").trim() ||
+    user.email ||
+    `User ${viewerId}`;
+
+  try {
+    const ticketRows = await prisma.$queryRaw<
+      { Status: string; AutomationStatus: string; Metadata: string | null }[]
+    >`
+      SELECT Status, AutomationStatus, Metadata FROM dbo.SystemTicket WHERE Id = ${id}
+    `;
+    const ticket = ticketRows?.[0];
+    if (!ticket) return res.status(404).json({ message: "Ticket not found" });
+
+    if (normalizeLegacyTicketStatus(ticket.Status) !== "WRITE_OFF") {
+      return res.status(400).json({ message: "This ticket is not pending write-off approval" });
+    }
+
+    const meta = parseTicketMetaObject(ticket.Metadata);
+    const approverIds = parseWriteOffApproverIdsFromMeta(meta);
+    if (approverIds.length === 0 || !approverIds.includes(viewerId)) {
+      return res.status(403).json({ message: "Only a designated write-off approver can approve this ticket" });
+    }
+
+    meta.writeOffApprovedAt = new Date().toISOString();
+    meta.writeOffApprovedByUserId = viewerId;
+    meta.writeOffOutcome = "approved";
+    const nextMeta = JSON.stringify(meta);
+    const prevAuto = ticket.AutomationStatus;
+
+    await prisma.systemTicket.update({
+      where: { Id: id },
+      data: { Status: "COMPLETED", AutomationStatus: prevAuto },
+    });
+    await prisma.$executeRaw`
+      UPDATE dbo.SystemTicket SET Metadata = ${nextMeta}, UpdatedAt = SYSUTCDATETIME() WHERE Id = ${id}
+    `;
+
+    await TicketService.recordTimelineStatusChange(
+      prisma,
+      id,
+      { Status: ticket.Status, AutomationStatus: prevAuto },
+      { Status: "COMPLETED", AutomationStatus: prevAuto },
+      { reason: "write_off_approved", actorName: authorName },
+    );
+
+    const row = await prisma.systemTicket.findUnique({ where: { Id: id } });
+    return res.json({ ok: true, ticket: row });
+  } catch (err) {
+    console.error("Error in POST /api/tickets/:id/writeoff/approve:", err);
+    const msg = err instanceof Error ? err.message : String(err);
+    return res.status(500).json({ message: "Failed to approve write-off", error: msg });
+  }
+});
+
+/**
+ * Reject a pending write-off: close ticket as COMPLETED with metadata outcome "rejected".
+ * Designated approver or practice admin (PositionId 3 / role Admin) may reject.
+ */
+app.post("/api/tickets/:id/writeoff/reject", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id < 1) return res.status(400).json({ message: "Invalid ticket id" });
+
+  const allowed = await canAccessTicket(user, id);
+  if (!allowed) return res.status(403).json({ message: "Forbidden" });
+
+  const viewerId = Number(user.id);
+  if (!Number.isFinite(viewerId) || viewerId < 1) return res.status(401).json({ message: "Unauthenticated" });
+
+  const body = (req.body ?? {}) as { reason?: unknown };
+  const reasonRaw = typeof body.reason === "string" ? body.reason.trim().slice(0, 2000) : "";
+
+  const authorName =
+    [user.firstName, user.lastName].filter(Boolean).join(" ").trim() ||
+    user.email ||
+    `User ${viewerId}`;
+
+  try {
+    const ticketRows = await prisma.$queryRaw<
+      { Status: string; AutomationStatus: string; Metadata: string | null }[]
+    >`
+      SELECT Status, AutomationStatus, Metadata FROM dbo.SystemTicket WHERE Id = ${id}
+    `;
+    const ticket = ticketRows?.[0];
+    if (!ticket) return res.status(404).json({ message: "Ticket not found" });
+
+    if (normalizeLegacyTicketStatus(ticket.Status) !== "WRITE_OFF") {
+      return res.status(400).json({ message: "This ticket is not pending write-off approval" });
+    }
+
+    const meta = parseTicketMetaObject(ticket.Metadata);
+    const approverIds = parseWriteOffApproverIdsFromMeta(meta);
+    const isDesignated = approverIds.length > 0 && approverIds.includes(viewerId);
+    if (!isDesignated && !canAccessWriteOffAdminQueue(user)) {
+      return res.status(403).json({
+        message: "Only a designated write-off approver or a practice admin may reject this request",
+      });
+    }
+
+    const prevAuto = ticket.AutomationStatus;
+    const nextMeta = mergeWriteOffRejectMetadata(ticket.Metadata, {
+      byUserId: viewerId,
+      byName: authorName,
+      reason: reasonRaw.length > 0 ? reasonRaw : undefined,
+    });
+
+    await prisma.systemTicket.update({
+      where: { Id: id },
+      data: { Status: "COMPLETED", AutomationStatus: prevAuto },
+    });
+    await prisma.$executeRaw`
+      UPDATE dbo.SystemTicket SET Metadata = ${nextMeta}, UpdatedAt = SYSUTCDATETIME() WHERE Id = ${id}
+    `;
+
+    await TicketService.recordTimelineStatusChange(
+      prisma,
+      id,
+      { Status: ticket.Status, AutomationStatus: prevAuto },
+      { Status: "COMPLETED", AutomationStatus: prevAuto },
+      {
+        reason: "write_off_rejected",
+        actorName: authorName,
+        closureNote: reasonRaw.length > 0 ? reasonRaw : null,
+      },
+    );
+
+    const row = await prisma.systemTicket.findUnique({ where: { Id: id } });
+    return res.json({ ok: true, ticket: row });
+  } catch (err) {
+    console.error("Error in POST /api/tickets/:id/writeoff/reject:", err);
+    const msg = err instanceof Error ? err.message : String(err);
+    return res.status(500).json({ message: "Failed to reject write-off", error: msg });
+  }
+});
+
+/** Shared handler: append MANAGER_NOTE timeline event; does not change ticket status. */
+async function postTicketUserMessage(req: Request, res: Response, ticketId: number) {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const id = ticketId;
+  if (!Number.isFinite(id) || id < 1) return res.status(400).json({ message: "Invalid ticket id" });
+
+  const allowed = await canAccessTicket(user, id);
+  if (!allowed) return res.status(403).json({ message: "Forbidden" });
+
+  const raw = (req.body ?? {}) as { text?: unknown; message?: unknown };
+  const textRaw = typeof raw.text === "string" ? raw.text : typeof raw.message === "string" ? raw.message : "";
+  const text = textRaw.trim();
+  if (!text) return res.status(400).json({ message: "Message is required" });
+  if (text.length > 8000) return res.status(400).json({ message: "Message must be 8000 characters or less" });
+
+  const authorId = Number(user.id);
+  const authorName =
+    [user.firstName, user.lastName].filter(Boolean).join(" ").trim() ||
+    user.email ||
+    (Number.isFinite(authorId) ? `User ${authorId}` : "User");
+
+  try {
+    const ticket = await prisma.systemTicket.findUnique({
+      where: { Id: id },
+      select: { Id: true },
+    });
+    if (!ticket) return res.status(404).json({ message: "Ticket not found" });
+
+    await TicketService.recordEvent(prisma, id, "MANAGER_NOTE", {
+      text,
+      authorId: Number.isFinite(authorId) ? authorId : null,
+      authorName,
+    });
+
+    await prisma.$executeRaw`
+      UPDATE dbo.SystemTicket SET UpdatedAt = SYSUTCDATETIME() WHERE Id = ${id}
+    `;
+
+    if (Number.isFinite(authorId) && authorId > 0) {
+      await TicketService.touchAssigneeActivity(prisma, id, authorId);
+    }
+
+    const row = await prisma.systemTicketEvent.findFirst({
+      where: { TicketId: id },
+      orderBy: { Id: "desc" },
+    });
+    return res.status(201).json(row ?? {});
+  } catch (err) {
+    console.error("Error in POST ticket message:", err);
+    const msg = err instanceof Error ? err.message : String(err);
+    return res.status(500).json({ message: "Failed to add message", error: msg });
+  }
+}
+
+// Body-based URL (preferred): avoids dev/prod fallthrough to SPA HTML when older servers lack the :id route.
+app.post("/api/tickets/messages", async (req, res) => {
+  const body = (req.body ?? {}) as { ticketId?: unknown; text?: unknown; message?: unknown };
+  const id = Number(body.ticketId);
+  if (!Number.isFinite(id) || id < 1) {
+    return res.status(400).json({ message: "ticketId is required and must be a positive number" });
+  }
+  return postTicketUserMessage(req, res, id);
+});
+
+app.post("/api/tickets/:id/messages", async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) return res.status(400).json({ message: "Invalid ticket id" });
+  return postTicketUserMessage(req, res, id);
+});
+
+app.get("/api/tickets/:id/attachments", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) return res.status(400).json({ message: "Invalid ticket id" });
+
+  const allowed = await canAccessTicket(user, id);
+  if (!allowed) return res.status(403).json({ message: "Forbidden" });
+
+  try {
+    try {
+      await ensureSystemTicketAttachmentTable(prisma);
+    } catch (e) {
+      console.warn("[Tickets] ensureSystemTicketAttachmentTable (GET attachments):", (e as Error)?.message ?? String(e));
+    }
+    const rows = await prisma.$queryRaw<any[]>`
+      SELECT
+        Id,
+        TicketId,
+        FileName,
+        FileUrl,
+        FileType,
+        SourceStep,
+        UploadedById,
+        MetadataJson,
+        CreatedAt
+      FROM dbo.SystemTicketAttachment
+      WHERE TicketId = ${id}
+      ORDER BY CreatedAt ASC
+    `;
+
+    // Resolve S3 keys to pre-signed URLs (keys start with "uploads/")
+    const resolved = await Promise.all(
+      (rows ?? []).map(async (row) => {
+        const url: string = row.FileUrl ?? "";
+        const isS3Key = url.startsWith("uploads/") || url.startsWith("ohid/");
+        if (isS3Key) {
+          try {
+            row.FileUrl = await getPresignedUrl(url);
+          } catch {
+            // Leave original value if pre-signing fails
+          }
+        }
+        return row;
+      })
+    );
+    return res.json(resolved);
+  } catch (err) {
+    const metaMsg =
+      typeof err === "object" && err && "meta" in err
+        ? String((err as { meta?: { message?: string } }).meta?.message ?? "")
+        : "";
+    const top = err instanceof Error ? err.message : String(err);
+    const combined = `${top} ${metaMsg}`;
+    const missingAttachmentTable =
+      (err as { code?: string }).code === "P2010" &&
+      (combined.includes("SystemTicketAttachment") || combined.includes("Invalid object name"));
+    if (missingAttachmentTable) {
+      return res.json([]);
+    }
+    console.error("Error in GET /api/tickets/:id/attachments:", err);
+    return res.status(500).json({ message: "Failed to load attachments" });
+  }
+});
+
+type UploadedTicketFile = { buffer: Buffer; originalname: string; mimetype: string };
+
+app.post(
+  "/api/tickets/:id/attachments",
+  (req, res, next) => {
+    ticketAttachmentUpload.array("files", 5)(req, res, (err: unknown) => {
+      if (!err) return next();
+      const e = err as { code?: string; message?: string };
+      if (e?.code === "LIMIT_FILE_SIZE") {
+        res.status(400).json({ message: "Each file must be at most 15 MB" });
+        return;
+      }
+      if (e?.code === "LIMIT_FILE_COUNT" || e?.code === "LIMIT_UNEXPECTED_FILE") {
+        res.status(400).json({ message: "You can upload at most 5 files at once" });
+        return;
+      }
+      res.status(400).json({ message: e?.message || "Upload failed" });
+    });
+  },
+  async (req: Request, res: Response) => {
+    const user = await requireAuth(req, res);
+    if (!user) return;
+    if (!canReassignSystemTicket(user)) return res.status(403).json({ message: "Forbidden" });
+
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id) || id < 1) return res.status(400).json({ message: "Invalid ticket id" });
+
+    const allowed = await canAccessTicket(user, id);
+    if (!allowed) return res.status(403).json({ message: "Forbidden" });
+
+    const files = (req as Request & { files?: UploadedTicketFile[] }).files;
+    if (!files?.length) return res.status(400).json({ message: "No files uploaded" });
+
+    try {
+      await ensureSystemTicketAttachmentTable(prisma);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.error("[Tickets] ensureSystemTicketAttachmentTable (POST attachments):", msg);
+      return res.status(500).json({
+        message: "Could not create attachment storage. Ensure the database user can create tables, or run script/migrations/2026-05-04-system-ticket-attachment.sql.",
+        error: msg.slice(0, 400),
+      });
+    }
+
+    const authorId = Number(user.id);
+    const outRows: Record<string, unknown>[] = [];
+
+    const bodyStep = (req as Request & { body?: { sourceStep?: string } }).body?.sourceStep;
+    let sourceStep = "MANUAL_CLOSE";
+    if (typeof bodyStep === "string" && bodyStep.trim().toUpperCase() === "WRITE_OFF_REQUEST") {
+      sourceStep = "WRITE_OFF_REQUEST";
+    }
+
+    for (const f of files) {
+      const displayName = f.originalname.slice(0, 480);
+      const mime = (f.mimetype || "").slice(0, 180);
+      const safeBase = path
+        .basename(f.originalname)
+        .replace(/[^\w.\-()\[\] ]+/g, "_")
+        .trim()
+        .slice(0, 160);
+      const s3Filename = `${Date.now()}-${safeBase || "file"}`;
+      const s3Key = ticketAttachmentKey(id, s3Filename);
+
+      try {
+        // Upload buffer to S3
+        await uploadToS3({ key: s3Key, body: f.buffer, contentType: mime || "application/octet-stream" });
+
+        // Store the S3 key as FileUrl — resolved to a pre-signed URL on GET
+        const inserted = await prisma.$queryRaw<{ Id: number }[]>`
+          INSERT INTO dbo.SystemTicketAttachment (TicketId, FileName, FileUrl, FileType, SourceStep, UploadedById, MetadataJson)
+          OUTPUT INSERTED.Id AS Id
+          VALUES (
+            ${id},
+            ${displayName},
+            ${s3Key},
+            ${mime},
+            ${sourceStep},
+            ${Number.isFinite(authorId) && authorId > 0 ? authorId : null},
+            NULL
+          )
+        `;
+        const newId = inserted?.[0]?.Id;
+        const signedUrl = await getPresignedUrl(s3Key);
+        outRows.push({
+          Id: newId,
+          TicketId: id,
+          FileName: displayName,
+          FileUrl: signedUrl,
+          FileType: mime,
+          SourceStep: sourceStep,
+          UploadedById: Number.isFinite(authorId) && authorId > 0 ? authorId : null,
+          MetadataJson: null,
+          CreatedAt: new Date().toISOString(),
+        });
+      } catch (err) {
+        const metaMsg =
+          typeof err === "object" && err && "meta" in err
+            ? String((err as { meta?: { message?: string } }).meta?.message ?? "")
+            : "";
+        const top = err instanceof Error ? err.message : String(err);
+        const combined = `${top} ${metaMsg}`;
+        console.error("POST /api/tickets/:id/attachments:", err);
+        return res.status(500).json({ message: "Failed to save attachment", error: combined.slice(0, 500) });
+      }
+    }
+
+    try {
+      await prisma.$executeRaw`
+        UPDATE dbo.SystemTicket SET UpdatedAt = SYSUTCDATETIME() WHERE Id = ${id}
+      `;
+    } catch {
+      /* ignore */
+    }
+
+    return res.status(201).json({ ok: true, files: outRows });
+  },
+);
+
+// --- In-app notifications (dbo.AppNotification; see script/migrations/2026-05-01-app-notification.sql) ---
+function isMissingAppNotificationTable(err: unknown): boolean {
+  const metaMsg =
+    typeof err === "object" && err && "meta" in err
+      ? String((err as { meta?: { message?: string } }).meta?.message ?? "")
+      : "";
+  const top = err instanceof Error ? err.message : String(err);
+  const msg = `${top} ${metaMsg}`;
+  if ((err as { code?: string })?.code === "P2010" && (msg.includes("AppNotification") || metaMsg.includes("208")))
+    return true;
+  return msg.includes("AppNotification") && (msg.includes("Invalid object name") || msg.includes("208"));
+}
+
+app.get("/api/notifications/unread-count", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const userId = Number(user.id);
+  if (!Number.isFinite(userId)) return res.json({ count: 0 });
+
+  try {
+    const rows = await prisma.$queryRaw<{ c: bigint | number }[]>`
+      SELECT COUNT(*) AS c FROM dbo.AppNotification WHERE UserId = ${userId} AND ReadAt IS NULL
+    `;
+    const c = rows?.[0]?.c ?? 0;
+    return res.json({ count: typeof c === "bigint" ? Number(c) : Number(c) });
+  } catch (err) {
+    if (isMissingAppNotificationTable(err)) return res.json({ count: 0 });
+    console.error("Error in GET /api/notifications/unread-count:", err);
+    return res.status(500).json({ message: "Failed to load notification count" });
+  }
+});
+
+app.get("/api/notifications", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const userId = Number(user.id);
+  if (!Number.isFinite(userId)) return res.json({ data: [] });
+
+  try {
+    const rows = await prisma.$queryRaw<
+      {
+        Id: number;
+        NotificationType: string;
+        Title: string;
+        Body: string | null;
+        TicketId: number | null;
+        ReadAt: Date | null;
+        CreatedAt: Date;
+      }[]
+    >`
+      SELECT TOP 40
+        Id,
+        NotificationType,
+        Title,
+        Body,
+        TicketId,
+        ReadAt,
+        CreatedAt
+      FROM dbo.AppNotification
+      WHERE UserId = ${userId}
+      ORDER BY CASE WHEN ReadAt IS NULL THEN 0 ELSE 1 END, CreatedAt DESC
+    `;
+    const data = (rows ?? []).map((r) => ({
+      id: Number(r.Id),
+      notificationType: r.NotificationType,
+      title: r.Title,
+      body: r.Body,
+      ticketId: r.TicketId == null ? null : Number(r.TicketId),
+      readAt: r.ReadAt ? r.ReadAt.toISOString() : null,
+      createdAt: r.CreatedAt.toISOString(),
+    }));
+    return res.json({ data });
+  } catch (err) {
+    if (isMissingAppNotificationTable(err)) return res.json({ data: [] });
+    console.error("Error in GET /api/notifications:", err);
+    return res.status(500).json({ message: "Failed to load notifications" });
+  }
+});
+
+app.post("/api/notifications/:id/read", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const nid = Number(req.params.id);
+  const userId = Number(user.id);
+  if (!Number.isFinite(nid) || !Number.isFinite(userId)) return res.status(400).json({ message: "Invalid id" });
+
+  try {
+    await prisma.$executeRaw`
+      UPDATE dbo.AppNotification SET ReadAt = SYSUTCDATETIME()
+      WHERE Id = ${nid} AND UserId = ${userId} AND ReadAt IS NULL
+    `;
+    return res.json({ ok: true });
+  } catch (err) {
+    if (isMissingAppNotificationTable(err)) return res.json({ ok: true });
+    console.error("Error in POST /api/notifications/:id/read:", err);
+    return res.status(500).json({ message: "Failed to update notification" });
+  }
+});
+
+app.post("/api/notifications/read-all", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const userId = Number(user.id);
+  if (!Number.isFinite(userId)) return res.status(400).json({ message: "Invalid user" });
+
+  try {
+    await prisma.$executeRaw`
+      UPDATE dbo.AppNotification SET ReadAt = SYSUTCDATETIME()
+      WHERE UserId = ${userId} AND ReadAt IS NULL
+    `;
+    return res.json({ ok: true });
+  } catch (err) {
+    if (isMissingAppNotificationTable(err)) return res.json({ ok: true });
+    console.error("Error in POST /api/notifications/read-all:", err);
+    return res.status(500).json({ message: "Failed to mark notifications read" });
+  }
+});
+
+// --- Temporal (workflow history) ---
+let temporalConnectionPromise: Promise<Connection> | null = null;
+let temporalClientPromise: Promise<WorkflowClient> | null = null;
+
+function temporalAddress() {
+  return process.env.TEMPORAL_ADDRESS || "127.0.0.1:7233";
+}
+
+function getTemporalConnection(): Connection {
+  // Connection.lazy() skips the eager gRPC health-check that times out against
+  // the embedded Temporal dev server. The actual TCP connection is established
+  // on the first real RPC call.
+  return Connection.lazy({ address: temporalAddress() });
+}
+
+async function getTemporalClient() {
+  if (!temporalClientPromise) {
+    const p = Promise.resolve(
+      new WorkflowClient({
+        connection: getTemporalConnection(),
+        namespace: process.env.TEMPORAL_NAMESPACE || "default",
+      })
+    );
+    temporalClientPromise = p;
+    p.catch(() => { if (temporalClientPromise === p) temporalClientPromise = null; });
+  }
+  return temporalClientPromise;
+}
+
+async function fetchTemporalHistoryRaw(workflowId: string, runId?: string): Promise<any> {
+  const connection = getTemporalConnection();
+
+  return await connection.workflowService.getWorkflowExecutionHistory({
+    namespace: process.env.TEMPORAL_NAMESPACE || "default",
+    execution: { workflowId, runId },
+    waitNewEvent: false,
+    historyEventFilterType: 0,
+    skipArchival: true,
+  } as any);
+}
+
+/** Activity names from Temporal may include package paths or different casing. */
+function isOhidNonEncounterActivityType(activityType: string | null | undefined): boolean {
+  const n = String(activityType ?? "");
+  return n.length > 0 && /ohidAddNonEncounterTask/i.test(n);
+}
+
+function temporalActivitiesShowOhidNonEncounterCompleted(
+  activities: Array<{ activityType: string | null; status: string }>,
+): boolean {
+  return activities.some((a) => isOhidNonEncounterActivityType(a.activityType) && a.status === "COMPLETED");
+}
+
+function deriveTicketStateFromTemporalHistory(historyResp: any): {
+  stepName: string | null;
+  closeEventType: string | null;
+  finalTaskCompleted: boolean;
+} {
+  const rawEvents = ((historyResp as any)?.history?.events ?? []) as any[];
+  const plainEvents: any[] = JSON.parse(JSON.stringify(rawEvents));
+
+  const NUMERIC_EVENT_TYPE: Record<string, string> = {
+    "1": "WORKFLOW_EXECUTION_STARTED",
+    "2": "WORKFLOW_EXECUTION_COMPLETED",
+    "3": "WORKFLOW_EXECUTION_FAILED",
+    "4": "WORKFLOW_EXECUTION_TIMED_OUT",
+    "5": "WORKFLOW_TASK_SCHEDULED",
+    "6": "WORKFLOW_TASK_STARTED",
+    "7": "WORKFLOW_TASK_COMPLETED",
+    "8": "WORKFLOW_TASK_TIMED_OUT",
+    "9": "WORKFLOW_TASK_FAILED",
+    "10": "ACTIVITY_TASK_SCHEDULED",
+    "11": "ACTIVITY_TASK_STARTED",
+    "12": "ACTIVITY_TASK_COMPLETED",
+    "13": "ACTIVITY_TASK_FAILED",
+    "14": "ACTIVITY_TASK_TIMED_OUT",
+    "15": "ACTIVITY_TASK_CANCEL_REQUESTED",
+    "16": "ACTIVITY_TASK_CANCELED",
+    "17": "TIMER_STARTED",
+    "18": "TIMER_FIRED",
+    "19": "TIMER_CANCELED",
+    "20": "WORKFLOW_EXECUTION_CANCEL_REQUESTED",
+    "21": "WORKFLOW_EXECUTION_CANCELED",
+    "22": "REQUEST_CANCEL_EXTERNAL_WORKFLOW_EXECUTION_INITIATED",
+    "23": "REQUEST_CANCEL_EXTERNAL_WORKFLOW_EXECUTION_FAILED",
+    "24": "EXTERNAL_WORKFLOW_EXECUTION_CANCEL_REQUESTED",
+    "25": "MARKER_RECORDED",
+    "26": "WORKFLOW_EXECUTION_SIGNALED",
+    "27": "WORKFLOW_EXECUTION_TERMINATED",
+    "28": "WORKFLOW_EXECUTION_CONTINUED_AS_NEW",
+    "29": "CHILD_WORKFLOW_EXECUTION_STARTED",
+    "30": "START_CHILD_WORKFLOW_EXECUTION_INITIATED",
+  };
+
+  const normalizeEventType = (raw: unknown): string => {
+    const s = String(raw ?? "");
+    if (s.startsWith("EVENT_TYPE_")) return s.slice("EVENT_TYPE_".length);
+    return NUMERIC_EVENT_TYPE[s] ?? s;
+  };
+
+  const activitiesByScheduled = new Map<number, { activityType: string | null; status: string }>();
+  let closeEventType: string | null = null;
+
+  for (const e of plainEvents) {
+    const type = normalizeEventType((e as any)?.eventType);
+    const resolveAttrs = (field: string): any => (e as any)?.[field] ?? {};
+
+    if (
+      type === "WORKFLOW_EXECUTION_COMPLETED" ||
+      type === "WORKFLOW_EXECUTION_FAILED" ||
+      type === "WORKFLOW_EXECUTION_TERMINATED" ||
+      type === "WORKFLOW_EXECUTION_TIMED_OUT" ||
+      type === "WORKFLOW_EXECUTION_CANCELED"
+    ) {
+      closeEventType = type;
+    }
+
+    if (type === "ACTIVITY_TASK_SCHEDULED") {
+      const a = resolveAttrs("activityTaskScheduledEventAttributes");
+      const scheduledEventId = Number((e as any).eventId);
+      const activityTypeName =
+        a?.activityType?.name ?? a?.activityType ?? a?.activityTypeName ?? null;
+      activitiesByScheduled.set(scheduledEventId, {
+        activityType: typeof activityTypeName === "string" ? activityTypeName : null,
+        status: "SCHEDULED",
+      });
+    }
+
+    if (type === "ACTIVITY_TASK_STARTED") {
+      const a = resolveAttrs("activityTaskStartedEventAttributes");
+      const scheduledEventId = Number(a?.scheduledEventId);
+      const act = activitiesByScheduled.get(scheduledEventId);
+      if (act) act.status = "STARTED";
+    }
+    if (type === "ACTIVITY_TASK_COMPLETED") {
+      const a = resolveAttrs("activityTaskCompletedEventAttributes");
+      const scheduledEventId = Number(a?.scheduledEventId);
+      const act = activitiesByScheduled.get(scheduledEventId);
+      if (act) act.status = "COMPLETED";
+    }
+    if (type === "ACTIVITY_TASK_FAILED") {
+      const a = resolveAttrs("activityTaskFailedEventAttributes");
+      const scheduledEventId = Number(a?.scheduledEventId);
+      const act = activitiesByScheduled.get(scheduledEventId);
+      if (act) act.status = "FAILED";
+    }
+  }
+
+  const activities = Array.from(activitiesByScheduled.entries())
+    .sort((a, b) => (a[0] ?? 0) - (b[0] ?? 0))
+    .map(([, v]) => v);
+
+  const running = activities.find((a) => a.status === "STARTED");
+  const lastCompleted = [...activities].reverse().find((a) => a.status === "COMPLETED");
+  const stepName = running?.activityType ?? lastCompleted?.activityType ?? null;
+
+  const finalTaskCompleted = temporalActivitiesShowOhidNonEncounterCompleted(activities);
+
+  return { stepName, closeEventType, finalTaskCompleted };
+}
+
+let managerIdleEscalationStarted = false;
+function startManagerIdleEscalationLoop() {
+  if (managerIdleEscalationStarted) return;
+  managerIdleEscalationStarted = true;
+
+  /** How often we scan for idle assignees (seconds). Min 15s; max 90d so production can align with long idle windows. */
+  const pollSecRaw = Number(process.env.TICKET_MANAGER_IDLE_ESCALATION_POLL_SEC ?? "60");
+  const pollSec = Math.min(
+    Math.max(Number.isFinite(pollSecRaw) && pollSecRaw > 0 ? pollSecRaw : 60, 15),
+    90 * 24 * 60 * 60,
+  );
+  const intervalMs = pollSec * 1000;
+
+  setInterval(() => {
+    void TicketService.runIdleManagerEscalationPass(prisma).catch((e) =>
+      console.warn("[Tickets] Manager idle escalation:", (e as Error)?.message ?? String(e)),
+    );
+  }, intervalMs);
+}
+
+let ticketSyncStarted = false;
+function startTemporalTicketSyncLoop() {
+  if (ticketSyncStarted) return;
+  ticketSyncStarted = true;
+
+  const intervalMs = 5000;
+  setInterval(async () => {
+    try {
+      await repairStuckAwaitingManagerHandoffs();
+
+      const candidates = await prisma.systemTicket.findMany({
+        take: 25,
+        where: {
+          TemporalWorkflowId: { not: null },
+          Status: {
+            notIn: ["COMPLETED", "FAILED", "CANCELLED", "RESOLVED", "CLOSED", "WRITE_OFF"],
+          },
+        },
+        orderBy: { UpdatedAt: "desc" },
+        select: {
+          Id: true,
+          Status: true,
+          AutomationStatus: true,
+          ErrorMessage: true,
+          TemporalWorkflowId: true,
+          TemporalRunId: true,
+        },
+      });
+
+      if (candidates.length === 0) return;
+
+      for (const t of candidates) {
+        const workflowId = t.TemporalWorkflowId ?? "";
+        if (!workflowId) continue;
+        // WRITE_OFF is a manual lifecycle gate (pending admin approval); never overwrite from Temporal.
+        if (normalizeLegacyTicketStatus(t.Status) === "WRITE_OFF") continue;
+        let historyResp: any;
+        try {
+          historyResp = await fetchTemporalHistoryRaw(workflowId, t.TemporalRunId ?? undefined);
+        } catch (e) {
+          // Temporal might be down or workflow not found; don't spam updates.
+          continue;
+        }
+
+        const { stepName, closeEventType, finalTaskCompleted } =
+          deriveTicketStateFromTemporalHistory(historyResp);
+
+        let nextStatus = t.Status;
+        let nextAutomation: string | null = t.AutomationStatus;
+        let nextError: string | null | undefined = undefined;
+
+        if (closeEventType) {
+          if (closeEventType === "WORKFLOW_EXECUTION_COMPLETED") {
+            nextStatus = "WAITING_FOR_USER";
+            nextAutomation = "COMPLETED";
+            nextError = null;
+          } else {
+            nextStatus = "WAITING_FOR_USER";
+            nextAutomation = "FAILED";
+            nextError = closeEventType;
+          }
+        } else {
+          nextStatus = "WAITING_FOR_SYSTEM";
+          nextAutomation = stepName ?? "RUNNING";
+        }
+
+        const statusOrAutoChanged = t.Status !== nextStatus || t.AutomationStatus !== nextAutomation;
+        const errorChanged = nextError !== undefined && (t.ErrorMessage ?? null) !== nextError;
+        const changed = statusOrAutoChanged || errorChanged;
+
+        if (changed) {
+          await prisma.systemTicket.update({
+            where: { Id: t.Id },
+            data: {
+              Status: nextStatus,
+              AutomationStatus: nextAutomation,
+              ...(nextError !== undefined ? { ErrorMessage: nextError } : {}),
+            },
+          });
+          if (statusOrAutoChanged) {
+            await TicketService.recordTimelineStatusChange(
+              prisma,
+              t.Id,
+              { Status: t.Status, AutomationStatus: t.AutomationStatus },
+              { Status: nextStatus, AutomationStatus: nextAutomation },
+              { reason: "temporal_sync", actorName: "System" },
+            );
+          }
+        }
+
+        // When automation completes, merge manager assignees + notifications (idempotent).
+        if (finalTaskCompleted && closeEventType === "WORKFLOW_EXECUTION_COMPLETED") {
+          await TicketService.ensureDenialManagersAfterOhidHandoff(prisma, t.Id);
+        }
+      }
+    } catch (e) {
+      // Keep loop resilient; log once in a while.
+      console.warn("[Tickets] Temporal sync loop error:", (e as any)?.message ?? String(e));
+    }
+  }, intervalMs);
+}
+
+app.get("/api/temporal/workflows/:workflowId/history", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const workflowId = String(req.params.workflowId || "").trim();
+  const runId = typeof req.query.runId === "string" ? req.query.runId.trim() : undefined;
+  if (!workflowId) return res.status(400).json({ message: "workflowId is required" });
+
+  try {
+    const client = await getTemporalClient();
+    const handle = client.getHandle(workflowId, runId);
+    // `fetchHistory()` appears to return empty in some environments; prefer direct gRPC call.
+    let historyResp: any = null;
+    try {
+      historyResp = await fetchTemporalHistoryRaw(workflowId, runId);
+    } catch (e) {
+      console.error("Temporal getWorkflowExecutionHistory failed:", e);
+      historyResp = { error: (e as any)?.message ?? String(e) };
+    }
+
+    const rawEvents = ((historyResp as any)?.history?.events ?? []) as any[];
+    console.log(`[Temporal] workflowId=${workflowId} rawEvents.length=${rawEvents.length}`);
+
+    // Temporal gRPC returns timestamps as protobuf Timestamp objects:
+    // { seconds: string | number, nanos: number }
+    const safeIso = (value: unknown): string | null => {
+      if (!value) return null;
+      // Handle protobuf Timestamp: { seconds, nanos }
+      if (typeof value === "object" && "seconds" in (value as object)) {
+        const secs = Number((value as any).seconds);
+        if (Number.isNaN(secs)) return null;
+        const ms = secs * 1000 + Math.floor(((value as any).nanos ?? 0) / 1e6);
+        return new Date(ms).toISOString();
+      }
+      if (value instanceof Date) {
+        if (Number.isNaN(value.getTime())) return null;
+        return value.toISOString();
+      }
+      const d = new Date(String(value));
+      if (Number.isNaN(d.getTime())) return null;
+      return d.toISOString();
+    };
+
+    // protobuf.js returns enum fields as NUMERIC integers when accessed as JS properties.
+    // JSON.stringify/toJSON converts them to strings, but direct property access gives numbers.
+    // Solution: force a plain JSON round-trip so all values are the serialized string forms.
+    const plainEvents: any[] = JSON.parse(JSON.stringify(rawEvents));
+
+    // Correct Temporal proto EventType enum values (temporal.api.enums.v1.EventType)
+    const NUMERIC_EVENT_TYPE: Record<string, string> = {
+      "1":  "WORKFLOW_EXECUTION_STARTED",
+      "2":  "WORKFLOW_EXECUTION_COMPLETED",
+      "3":  "WORKFLOW_EXECUTION_FAILED",
+      "4":  "WORKFLOW_EXECUTION_TIMED_OUT",
+      "5":  "WORKFLOW_TASK_SCHEDULED",
+      "6":  "WORKFLOW_TASK_STARTED",
+      "7":  "WORKFLOW_TASK_COMPLETED",
+      "8":  "WORKFLOW_TASK_TIMED_OUT",
+      "9":  "WORKFLOW_TASK_FAILED",
+      "10": "ACTIVITY_TASK_SCHEDULED",
+      "11": "ACTIVITY_TASK_STARTED",
+      "12": "ACTIVITY_TASK_COMPLETED",
+      "13": "ACTIVITY_TASK_FAILED",
+      "14": "ACTIVITY_TASK_TIMED_OUT",
+      "15": "ACTIVITY_TASK_CANCEL_REQUESTED",
+      "16": "ACTIVITY_TASK_CANCELED",
+      "17": "TIMER_STARTED",
+      "18": "TIMER_FIRED",
+      "19": "TIMER_CANCELED",
+      "20": "WORKFLOW_EXECUTION_CANCEL_REQUESTED",
+      "21": "WORKFLOW_EXECUTION_CANCELED",
+      "22": "REQUEST_CANCEL_EXTERNAL_WORKFLOW_EXECUTION_INITIATED",
+      "23": "REQUEST_CANCEL_EXTERNAL_WORKFLOW_EXECUTION_FAILED",
+      "24": "EXTERNAL_WORKFLOW_EXECUTION_CANCEL_REQUESTED",
+      "25": "MARKER_RECORDED",
+      "26": "WORKFLOW_EXECUTION_SIGNALED",
+      "27": "WORKFLOW_EXECUTION_TERMINATED",
+      "28": "WORKFLOW_EXECUTION_CONTINUED_AS_NEW",
+      "29": "CHILD_WORKFLOW_EXECUTION_STARTED",
+      "30": "START_CHILD_WORKFLOW_EXECUTION_INITIATED",
+    };
+
+    const normalizeEventType = (raw: unknown): string => {
+      const s = String(raw ?? "");
+      // Full string name like "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED"
+      if (s.startsWith("EVENT_TYPE_")) return s.slice("EVENT_TYPE_".length);
+      // Numeric protobuf value → map via correct enum table
+      return NUMERIC_EVENT_TYPE[s] ?? s;
+    };
+
+    const events = plainEvents.map((e: any) => ({
+      eventId: e.eventId,
+      eventTime: safeIso(e.eventTime),
+      eventType: normalizeEventType(e.eventType),
+      // Expose all raw keys so the debug UI can show what arrived from Temporal
+      raw: e,
+    }));
+
+    // Build a minimal activity timeline keyed by scheduledEventId
+    const activitiesByScheduled = new Map<number, any>();
+    const workflow = {
+      startedAt: null as string | null,
+      closedAt: null as string | null,
+      closeEventType: null as string | null,
+      resultMessage: null as string | null,
+    };
+
+    // Decode a Temporal base64 payload bytes field → parsed JSON
+    const decodePayload = (payloads: any[]): any => {
+      try {
+        const data = payloads?.[0]?.data;
+        if (!data) return null;
+        const json = Buffer.from(String(data), "base64").toString("utf8");
+        return JSON.parse(json);
+      } catch {
+        return null;
+      }
+    };
+
+    for (const e of plainEvents) {
+      const t = safeIso(e?.eventTime);
+      const type = normalizeEventType(e?.eventType);
+
+      // After the JSON round-trip, attributes are directly on `e` as named fields
+      // (e.g. e.activityTaskScheduledEventAttributes). The `e.attributes` property
+      // in protobuf.js is just the oneof discriminator string — we skip it.
+      const resolveAttrs = (field: string): any =>
+        e?.[field] ?? {};
+
+      if (type === "WORKFLOW_EXECUTION_STARTED") {
+        workflow.startedAt = t;
+      }
+      if (
+        type === "WORKFLOW_EXECUTION_COMPLETED" ||
+        type === "WORKFLOW_EXECUTION_FAILED" ||
+        type === "WORKFLOW_EXECUTION_TERMINATED" ||
+        type === "WORKFLOW_EXECUTION_TIMED_OUT" ||
+        type === "WORKFLOW_EXECUTION_CANCELED"
+      ) {
+        workflow.closedAt = t;
+        workflow.closeEventType = type;
+
+        // Decode workflow result payload and surface the `message` field
+        if (type === "WORKFLOW_EXECUTION_COMPLETED") {
+          const attrs = resolveAttrs("workflowExecutionCompletedEventAttributes");
+          const decoded = decodePayload(attrs?.result?.payloads ?? []);
+          if (decoded !== null) {
+            console.log("[Temporal] workflow result decoded:", JSON.stringify(decoded).slice(0, 400));
+            // Try every known path where `message` can live in the result
+            workflow.resultMessage =
+              decoded?.message ??
+              decoded?.companyMatch?.message ??
+              decoded?.searchEligibility?.companyMatch?.message ??
+              decoded?.searchEligibility?.message ??
+              decoded?.result?.companyMatch?.message ??
+              decoded?.result?.message ??
+              null;
+            console.log("[Temporal] resultMessage:", workflow.resultMessage);
+          }
+        }
+      }
+
+      if (type === "ACTIVITY_TASK_SCHEDULED") {
+        const a = resolveAttrs("activityTaskScheduledEventAttributes");
+        const scheduledEventId = Number(e.eventId);
+        const activityTypeName =
+          a?.activityType?.name ??
+          a?.activityType ??
+          a?.activityTypeName ??
+          null;
+        activitiesByScheduled.set(scheduledEventId, {
+          scheduledEventId,
+          activityId: a?.activityId ?? null,
+          activityType: activityTypeName,
+          scheduledAt: t,
+          startedAt: null,
+          completedAt: null,
+          failedAt: null,
+          canceledAt: null,
+          timedOutAt: null,
+          status: "SCHEDULED",
+        });
+      }
+
+      if (type === "ACTIVITY_TASK_STARTED") {
+        const a = resolveAttrs("activityTaskStartedEventAttributes");
+        const scheduledEventId = Number(a?.scheduledEventId);
+        const act = activitiesByScheduled.get(scheduledEventId);
+        if (act) {
+          act.startedAt = t;
+          act.status = "STARTED";
+        }
+      }
+
+      if (type === "ACTIVITY_TASK_COMPLETED") {
+        const a = resolveAttrs("activityTaskCompletedEventAttributes");
+        const scheduledEventId = Number(a?.scheduledEventId);
+        const act = activitiesByScheduled.get(scheduledEventId);
+        if (act) {
+          act.completedAt = t;
+          act.status = "COMPLETED";
+        }
+      }
+
+      if (type === "ACTIVITY_TASK_FAILED") {
+        const a = resolveAttrs("activityTaskFailedEventAttributes");
+        const scheduledEventId = Number(a?.scheduledEventId);
+        const act = activitiesByScheduled.get(scheduledEventId);
+        if (act) {
+          act.failedAt = t;
+          act.status = "FAILED";
+        }
+      }
+
+      if (type === "ACTIVITY_TASK_CANCELED") {
+        const a = resolveAttrs("activityTaskCanceledEventAttributes");
+        const scheduledEventId = Number(a?.scheduledEventId);
+        const act = activitiesByScheduled.get(scheduledEventId);
+        if (act) {
+          act.canceledAt = t;
+          act.status = "CANCELED";
+        }
+      }
+
+      if (type === "ACTIVITY_TASK_TIMED_OUT") {
+        const a = resolveAttrs("activityTaskTimedOutEventAttributes");
+        const scheduledEventId = Number(a?.scheduledEventId);
+        const act = activitiesByScheduled.get(scheduledEventId);
+        if (act) {
+          act.timedOutAt = t;
+          act.status = "TIMED_OUT";
+        }
+      }
+    }
+
+    const activities = Array.from(activitiesByScheduled.values()).sort(
+      (a, b) => (a.scheduledEventId ?? 0) - (b.scheduledEventId ?? 0),
+    );
+    console.log(`[Temporal] activities built (${activities.length}):`, JSON.stringify(activities.map(a => ({ type: a.activityType, status: a.status }))));
+
+    // Best-effort: keep the System Ticket in sync with the latest Temporal activity step.
+    // This endpoint is polled by the UI, so we update when history is fetched (no worker/workflow changes required).
+    try {
+      const ticketPk = await resolveSystemTicketIdByTemporalWorkflowId(workflowId, runId);
+      const ticket =
+        ticketPk != null ? await prisma.systemTicket.findUnique({ where: { Id: ticketPk } }) : null;
+
+      if (ticket) {
+        const skipLifecycleSync = normalizeLegacyTicketStatus(ticket.Status) === "WRITE_OFF";
+
+        const running = activities.find((a) => a.status === "STARTED");
+        const lastCompleted = [...activities].reverse().find((a) => a.status === "COMPLETED");
+        const stepName =
+          (running?.activityType ?? lastCompleted?.activityType ?? null) &&
+          typeof (running?.activityType ?? lastCompleted?.activityType) === "string"
+            ? String(running?.activityType ?? lastCompleted?.activityType)
+            : null;
+
+        let nextStatus: string | null = null;
+        let nextAutomation: string | null = null;
+        let nextError: string | null | undefined = undefined;
+        const finalTaskCompleted = temporalActivitiesShowOhidNonEncounterCompleted(activities);
+
+        if (!skipLifecycleSync) {
+          if (workflow.closeEventType) {
+            if (workflow.closeEventType === "WORKFLOW_EXECUTION_COMPLETED") {
+              nextStatus = "WAITING_FOR_USER";
+              nextAutomation = "COMPLETED";
+              nextError = null;
+            } else {
+              nextStatus = "WAITING_FOR_USER";
+              nextAutomation = "FAILED";
+              nextError = workflow.closeEventType;
+            }
+          } else {
+            nextStatus = "WAITING_FOR_SYSTEM";
+            nextAutomation = stepName ?? "RUNNING";
+          }
+
+          const statusOrAutoChanged = ticket.Status !== nextStatus || ticket.AutomationStatus !== nextAutomation;
+          const errorChanged = nextError !== undefined && (ticket.ErrorMessage ?? null) !== nextError;
+          const changed = statusOrAutoChanged || errorChanged;
+
+          if (changed) {
+            await prisma.systemTicket.update({
+              where: { Id: ticket.Id },
+              data: {
+                Status: nextStatus!,
+                AutomationStatus: nextAutomation!,
+                ...(nextError !== undefined ? { ErrorMessage: nextError } : {}),
+              },
+            });
+            if (statusOrAutoChanged) {
+              await TicketService.recordTimelineStatusChange(
+                prisma,
+                ticket.Id,
+                { Status: ticket.Status, AutomationStatus: ticket.AutomationStatus },
+                { Status: nextStatus!, AutomationStatus: nextAutomation! },
+                { reason: "temporal_history_fetch", actorName: "System" },
+              );
+            }
+          }
+        }
+
+        // Merge manager assignees + notifications when automation completes (idempotent).
+        if (
+          !skipLifecycleSync &&
+          finalTaskCompleted &&
+          workflow.closeEventType === "WORKFLOW_EXECUTION_COMPLETED"
+        ) {
+          await TicketService.ensureDenialManagersAfterOhidHandoff(prisma, ticket.Id);
+        }
+      }
+    } catch (e) {
+      console.warn("[Tickets] Failed to sync ticket from Temporal history:", (e as any)?.message ?? String(e));
+    }
+
+    return res.json({
+      workflowId,
+      runId: runId ?? null,
+      workflow,
+      activities,
+      events,
+      historyError: (historyResp as any)?.error ?? null,
+    });
+  } catch (err: any) {
+    console.error("Error fetching Temporal history:", err);
+    return res.status(500).json({ message: "Failed to fetch workflow history" });
   }
 });
 
@@ -5540,7 +7708,15 @@ app.get("/api/health", (_req, res) => {
       host: "0.0.0.0",
     },
     () => {
-      log(`serving on port ${port}`);
+      const formattedTime = new Date().toLocaleTimeString("en-US", {
+        hour: "numeric",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: true,
+      });
+      console.log(`${formattedTime} [express] serving on port ${port}`);
+      startTemporalTicketSyncLoop();
+      startManagerIdleEscalationLoop();
     },
   );
 })();
