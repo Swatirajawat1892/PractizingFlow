@@ -122,6 +122,7 @@ async function repairStuckAwaitingManagerHandoffs(): Promise<void> {
       const tid = Number((raw as { Id: number }).Id);
       if (!Number.isFinite(tid) || tid < 1) continue;
       await TicketService.ensureDenialManagersAfterOhidHandoff(prisma, tid);
+      void generateAndSaveTicketDescription(tid);
     }
   } catch (e) {
     console.warn("[Tickets] repairStuckAwaitingManagerHandoffs:", (e as Error)?.message ?? String(e));
@@ -258,6 +259,7 @@ app.use("/uploads", express.static(UPLOADS_ROOT));
 
 /** Ticket attachments go to S3 — use memory storage so we get a Buffer to stream. */
 const ticketAttachmentUpload = multer({
+  // @ts-expect-error Multer v2 typings: default factory type omits memoryStorage; it exists at runtime (see multer package exports).
   storage: multer.memoryStorage(),
   limits: { fileSize: 15 * 1024 * 1024, files: 5 },
 });
@@ -640,6 +642,72 @@ app.get("/api/users", async (req, res) => {
     });
   } catch (err) {
     console.error("Error in GET /api/users:", err);
+    return res.status(500).json({ message: "Failed to load users" });
+  }
+});
+
+/** Lightweight: returns all users with PositionId = 3 (admins/reporters) for manager filters. */
+app.get("/api/users/reporters", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+  if (user.positionId !== 5) return res.status(403).json({ message: "Forbidden" });
+  try {
+    const rows = await prisma.pZ_User.findMany({
+      where: { PositionId: 3, Active: true },
+      select: { Id: true, FirstName: true, LastName: true },
+      orderBy: [{ FirstName: "asc" }, { LastName: "asc" }],
+    });
+    return res.json({
+      data: rows.map((u) => ({
+        id: u.Id,
+        name: [u.FirstName, u.LastName].filter(Boolean).join(" "),
+      })),
+    });
+  } catch (e) {
+    return res.status(500).json({ message: "Failed to load reporters" });
+  }
+});
+
+/** Lightweight: returns all users with PositionId = 5 (managers) for admin filters. */
+app.get("/api/users/managers", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+  if (user.positionId !== 3) return res.status(403).json({ message: "Forbidden" });
+  try {
+    const rows = await prisma.pZ_User.findMany({
+      where: { PositionId: 5, Active: true },
+      select: { Id: true, FirstName: true, LastName: true },
+      orderBy: [{ FirstName: "asc" }, { LastName: "asc" }],
+    });
+    return res.json({
+      data: rows.map((u) => ({
+        id: u.Id,
+        name: [u.FirstName, u.LastName].filter(Boolean).join(" "),
+      })),
+    });
+  } catch (e) {
+    return res.status(500).json({ message: "Failed to load managers" });
+  }
+});
+
+// All active users — accessible to both admins (3) and managers (5)
+app.get("/api/users/all", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+  if (user.positionId !== 3 && user.positionId !== 5) return res.status(403).json({ message: "Forbidden" });
+  try {
+    const rows = await prisma.pZ_User.findMany({
+      where: { Active: true },
+      select: { Id: true, FirstName: true, LastName: true },
+      orderBy: [{ FirstName: "asc" }, { LastName: "asc" }],
+    });
+    return res.json({
+      data: rows.map((u) => ({
+        id: u.Id,
+        name: [u.FirstName, u.LastName].filter(Boolean).join(" "),
+      })),
+    });
+  } catch (e) {
     return res.status(500).json({ message: "Failed to load users" });
   }
 });
@@ -1623,12 +1691,13 @@ const chargesListSelect = {
   ReasonCode1: true,
   ReasonCodeDescription: true,
   CreatedDate: true,
-  PaymentReceived:true,
-  Payment:true,
-  DueAmount:true,
-  DueBy:true,
-  AdjustmentCode:true,
-  Deleted:true
+  PaymentReceived: true,
+  Payment: true,
+  DueAmount: true,
+  DueBy: true,
+  AdjustmentCode: true,
+  Deleted: true,
+  IsMedicaidCharge: true,
 };
 
 // Normalize user-entered CARC codes (e.g. "co-40", "CO40", "CO 40")
@@ -3015,6 +3084,65 @@ app.post("/api/medicate-availability-check", async (req, res) => {
 });
 
 // --- System Tickets ---
+/**
+ * POST /api/tickets
+ * Manually create a new ticket. Available to admins (3) and managers (5).
+ */
+app.post("/api/tickets", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+  if (user.positionId !== 3 && user.positionId !== 5) {
+    return res.status(403).json({ message: "Only admins and managers can create tickets" });
+  }
+  const { patientId, claimId, subject, priority, description, assigneeIds } = req.body ?? {};
+  const validPriority = ["High", "Medium", "Low"].includes(priority) ? priority : "Medium";
+  const validSubject = subject ? String(subject).slice(0, 500) : null;
+  try {
+    const ticketNumber = `SYS-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString("hex").toUpperCase()}`;
+    const result = await prisma.$queryRaw<{ Id: number }[]>`
+      INSERT INTO dbo.SystemTicket
+        (TicketNumber, Type, Source, ProcessType, Status, AutomationStatus, CreatedById, PatientId, ClaimId, Subject, Priority, Description, UpdatedAt)
+      OUTPUT INSERTED.Id
+      VALUES (
+        ${ticketNumber}, N'SYSTEM', N'MANUAL', N'DENIAL_MANAGEMENT',
+        N'WAITING_FOR_USER', N'MANUAL',
+        ${Number(user.id)},
+        ${patientId ? Number(patientId) : null},
+        ${claimId ? Number(claimId) : null},
+        ${validSubject},
+        ${validPriority},
+        ${description ? String(description).slice(0, 2000) : null},
+        SYSUTCDATETIME()
+      )
+    `;
+    const ticketId = result[0]?.Id;
+    if (!ticketId) throw new Error("Ticket insert did not return an Id");
+
+    // Assign users if provided
+    if (Array.isArray(assigneeIds) && assigneeIds.length > 0) {
+      const ids = assigneeIds.map(Number).filter((n) => Number.isFinite(n) && n > 0);
+      if (ids.length > 0) {
+        const authorName = [user.firstName, user.lastName].filter(Boolean).join(" ").trim() || user.email || `User ${user.id}`;
+        await TicketService.replaceAssignees(prisma, ticketId, ids, {
+          reassignedById: Number(user.id),
+          reassignedByName: authorName,
+        });
+      }
+    }
+
+    await TicketService.recordEvent(prisma, ticketId, "STATUS_CHANGED", {
+      text: "Ticket created manually",
+      authorId: Number(user.id),
+      authorName: [user.firstName, user.lastName].filter(Boolean).join(" ").trim() || user.email || `User ${user.id}`,
+    });
+
+    return res.status(201).json({ ok: true, ticketId, ticketNumber });
+  } catch (e) {
+    console.error("Error in POST /api/tickets:", e);
+    return res.status(500).json({ message: "Failed to create ticket", error: e instanceof Error ? e.message.slice(0, 400) : String(e) });
+  }
+});
+
 app.get("/api/tickets", async (req, res) => {
   const user = await requireAuth(req, res);
   if (!user) return;
@@ -3346,13 +3474,16 @@ app.get("/api/tickets/:id", async (req, res) => {
   const byId = await loadUserDisplayMap([createdById, ...assignedUserIds].filter((n) => Number.isFinite(n)));
 
   let metadataForClient: string | null = null;
+  let descriptionForClient: string | null = null;
   try {
-    const mRows = await prisma.$queryRaw<{ Metadata: string | null }[]>`
-      SELECT Metadata FROM dbo.SystemTicket WHERE Id = ${id}
+    const mRows = await prisma.$queryRaw<{ Metadata: string | null; Description: string | null }[]>`
+      SELECT Metadata, Description FROM dbo.SystemTicket WHERE Id = ${id}
     `;
     metadataForClient = mRows?.[0]?.Metadata ?? null;
+    descriptionForClient = mRows?.[0]?.Description ?? null;
   } catch {
     metadataForClient = (row as { Metadata?: string | null }).Metadata ?? null;
+    descriptionForClient = null;
   }
 
   return res.json({
@@ -3360,6 +3491,7 @@ app.get("/api/tickets/:id", async (req, res) => {
     Status: normalizeLegacyTicketStatus(row.Status),
     Metadata: metadataForClient,
     MetadataJson: metadataForClient,
+    Description: descriptionForClient,
     createdBy: Number.isFinite(createdById) ? byId.get(createdById) ?? null : null,
     assignedTo: assignedUserIds.length ? byId.get(assignedUserIds[0]!) ?? null : null,
     assignedUsers: assignedUserIds
@@ -3461,22 +3593,31 @@ app.post("/api/tickets/:id/assign", async (req, res) => {
   const allowed = await canAccessTicket(user, id);
   if (!allowed) return res.status(403).json({ message: "Forbidden" });
 
-  const body = (req.body ?? {}) as { assigneeUserId?: unknown };
-  const assigneeUserId = Number(body.assigneeUserId);
-  if (!Number.isFinite(assigneeUserId) || assigneeUserId < 1) {
-    return res.status(400).json({ message: "assigneeUserId is required and must be a positive number" });
+  const body = (req.body ?? {}) as { assigneeUserId?: unknown; assigneeUserIds?: unknown };
+
+  // Accept either a single assigneeUserId or an array assigneeUserIds.
+  let assigneeIds: number[] = [];
+  if (Array.isArray(body.assigneeUserIds)) {
+    assigneeIds = body.assigneeUserIds.map(Number).filter((n) => Number.isFinite(n) && n > 0);
+  } else if (body.assigneeUserId !== undefined) {
+    const single = Number(body.assigneeUserId);
+    if (Number.isFinite(single) && single > 0) assigneeIds = [single];
+  }
+  if (assigneeIds.length === 0) {
+    return res.status(400).json({ message: "At least one valid assignee user ID is required." });
   }
 
-  const target = await prisma.pZ_User.findFirst({
+  // Verify all target users exist, are active, and not hidden.
+  const targets = await prisma.pZ_User.findMany({
     where: {
-      Id: assigneeUserId,
+      Id: { in: assigneeIds },
       Active: true,
       OR: [{ IsHide: null }, { IsHide: false }],
     },
     select: { Id: true },
   });
-  if (!target) {
-    return res.status(400).json({ message: "User not found or not eligible for assignment" });
+  if (targets.length !== assigneeIds.length) {
+    return res.status(400).json({ message: "One or more users were not found or are not eligible for assignment." });
   }
 
   const ticketRow = await prisma.systemTicket.findUnique({ where: { Id: id }, select: { Id: true } });
@@ -3488,16 +3629,196 @@ app.post("/api/tickets/:id/assign", async (req, res) => {
     user.email ||
     (Number.isFinite(authorId) ? `User ${authorId}` : "User");
 
+  const description = typeof (req.body as any)?.description === "string" ? (req.body as any).description.trim() : "";
+
   try {
-    await TicketService.replaceAssignees(prisma, id, [assigneeUserId], {
+    await TicketService.replaceAssignees(prisma, id, assigneeIds, {
       reassignedById: Number.isFinite(authorId) ? authorId : 0,
       reassignedByName: authorName,
     });
+
+    // Set default priority to Medium if not already set.
+    await prisma.$executeRaw`
+      UPDATE dbo.SystemTicket
+      SET Priority = COALESCE(Priority, 'Medium'), UpdatedAt = SYSUTCDATETIME()
+      WHERE Id = ${id}
+    `;
+
+    // If a description was provided, persist it on the ticket and record a timeline note.
+    if (description) {
+      await prisma.$executeRaw`
+        UPDATE dbo.SystemTicket SET Description = ${description}, UpdatedAt = SYSUTCDATETIME() WHERE Id = ${id}
+      `;
+      await TicketService.recordEvent(prisma, id, "MANAGER_NOTE", {
+        text: description,
+        authorId: Number.isFinite(authorId) ? authorId : null,
+        authorName,
+        source: "ASSIGNMENT_DESCRIPTION",
+      });
+    }
+
     return res.json({ ok: true });
   } catch (err) {
     console.error("Error in POST /api/tickets/:id/assign:", err);
     const msg = err instanceof Error ? err.message : String(err);
     return res.status(500).json({ message: "Failed to reassign ticket", error: msg });
+  }
+});
+
+/**
+ * Generates an AI description for a ticket and saves it to SystemTicket.Description.
+ * Skips if description is already set. Non-throwing — logs errors instead.
+ */
+async function generateAndSaveTicketDescription(ticketId: number): Promise<void> {
+  try {
+    // Skip if already has a description.
+    const existing = await prisma.$queryRaw<{ Description: string | null }[]>`
+      SELECT Description FROM dbo.SystemTicket WHERE Id = ${ticketId}
+    `;
+    if (existing?.[0]?.Description) return;
+
+    // Fetch ticket + charge details.
+    const ticket = await prisma.systemTicket.findUnique({
+      where: { Id: ticketId },
+      select: { Id: true, PatientId: true, ClaimId: true, Metadata: true },
+    });
+    if (!ticket) return;
+
+    let chargeInfo: {
+      PatientName?: string | null;
+      CptCode?: string | null;
+      Description?: string | null;
+      InsuranceCompanyName?: string | null;
+      ReasonCode1?: string | null;
+      ReasonCodeDescription?: string | null;
+      ChargeAmount?: number | null;
+      DenialAmount?: number | null;
+      DosDate?: Date | null;
+    } | null = null;
+
+    try {
+      const meta = ticket.Metadata ? (JSON.parse(ticket.Metadata) as Record<string, unknown>) : null;
+      const crdId = meta?.chargesReportDataId != null ? Number(meta.chargesReportDataId) : null;
+      if (crdId && Number.isFinite(crdId)) {
+        const rows = await prisma.$queryRaw<any[]>`
+          SELECT TOP 1 PatientName, CptCode, Description, InsuranceCompanyName,
+                       ReasonCode1, ReasonCodeDescription, ChargeAmount, DenialAmount, DosDate
+          FROM dbo.ChargesReportData WHERE Id = ${crdId}
+        `;
+        chargeInfo = rows[0] ?? null;
+      }
+    } catch {
+      chargeInfo = null;
+    }
+
+    const lines: string[] = [];
+    if (chargeInfo?.PatientName) lines.push(`Patient: ${chargeInfo.PatientName}`);
+    if (chargeInfo?.CptCode) lines.push(`CPT Code: ${chargeInfo.CptCode}${chargeInfo.Description ? ` – ${chargeInfo.Description}` : ""}`);
+    if (chargeInfo?.DosDate) lines.push(`Date of Service: ${new Date(chargeInfo.DosDate).toLocaleDateString("en-US")}`);
+    if (chargeInfo?.InsuranceCompanyName) lines.push(`Payer: ${chargeInfo.InsuranceCompanyName}`);
+    if (chargeInfo?.ReasonCode1) lines.push(`Denial Reason: ${chargeInfo.ReasonCode1}${chargeInfo.ReasonCodeDescription ? ` – ${chargeInfo.ReasonCodeDescription}` : ""}`);
+    if (chargeInfo?.ChargeAmount != null) lines.push(`Charge Amount: $${Number(chargeInfo.ChargeAmount).toFixed(2)}`);
+    if (chargeInfo?.DenialAmount != null) lines.push(`Denied Amount: $${Number(chargeInfo.DenialAmount).toFixed(2)}`);
+
+    const contextBlock = lines.length > 0 ? lines.join("\n") : "No charge details available.";
+
+    const systemPrompt =
+      "You are a medical billing specialist helping a denial management team. " +
+      "Write a clear, professional ticket description (2–4 sentences, under 200 words) that summarises the denial case " +
+      "and suggests the primary next action. Do not include any patient PHI beyond what is given.";
+
+    const userPrompt =
+      `Generate a ticket description for this denial management case:\n\n${contextBlock}\n\n` +
+      `Write a professional summary that explains what the ticket is about and what should be done next.`;
+
+    const description = await callLlmText(systemPrompt, userPrompt);
+    if (!description) return;
+
+    await prisma.$executeRaw`
+      UPDATE dbo.SystemTicket SET Description = ${description}, UpdatedAt = SYSUTCDATETIME() WHERE Id = ${ticketId}
+    `;
+    console.log(`[Tickets] Auto-generated description for ticket ${ticketId}`);
+  } catch (e) {
+    console.warn(`[Tickets] generateAndSaveTicketDescription(${ticketId}):`, (e as Error)?.message ?? String(e));
+  }
+}
+
+/**
+ * POST /api/tickets/:id/generate-description
+ * Uses the active LLM settings to generate a professional ticket description
+ * from the charge/denial details linked to the ticket.
+ */
+app.post("/api/tickets/:id/generate-description", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id < 1) return res.status(400).json({ message: "Invalid ticket id" });
+
+  const allowed = await canAccessTicket(user, id);
+  if (!allowed) return res.status(403).json({ message: "Forbidden" });
+
+  const ticket = await prisma.systemTicket.findUnique({
+    where: { Id: id },
+    select: { Id: true, PatientId: true, ClaimId: true, Metadata: true, Status: true },
+  });
+  if (!ticket) return res.status(404).json({ message: "Ticket not found" });
+
+  // Pull charge details from ChargesReportData via the stored chargesReportDataId.
+  let chargeInfo: {
+    PatientName?: string | null;
+    CptCode?: string | null;
+    Description?: string | null;
+    InsuranceCompanyName?: string | null;
+    ReasonCode1?: string | null;
+    ReasonCodeDescription?: string | null;
+    ChargeAmount?: number | null;
+    DenialAmount?: number | null;
+    DosDate?: Date | null;
+  } | null = null;
+
+  try {
+    const meta = ticket.Metadata ? (JSON.parse(ticket.Metadata) as Record<string, unknown>) : null;
+    const crdId = meta?.chargesReportDataId != null ? Number(meta.chargesReportDataId) : null;
+    if (crdId && Number.isFinite(crdId)) {
+      const rows = await prisma.$queryRaw<any[]>`
+        SELECT TOP 1 PatientName, CptCode, Description, InsuranceCompanyName,
+                     ReasonCode1, ReasonCodeDescription, ChargeAmount, DenialAmount, DosDate
+        FROM dbo.ChargesReportData WHERE Id = ${crdId}
+      `;
+      chargeInfo = rows[0] ?? null;
+    }
+  } catch {
+    chargeInfo = null;
+  }
+
+  const lines: string[] = [];
+  if (chargeInfo?.PatientName) lines.push(`Patient: ${chargeInfo.PatientName}`);
+  if (chargeInfo?.CptCode) lines.push(`CPT Code: ${chargeInfo.CptCode}${chargeInfo.Description ? ` – ${chargeInfo.Description}` : ""}`);
+  if (chargeInfo?.DosDate) lines.push(`Date of Service: ${new Date(chargeInfo.DosDate).toLocaleDateString("en-US")}`);
+  if (chargeInfo?.InsuranceCompanyName) lines.push(`Payer: ${chargeInfo.InsuranceCompanyName}`);
+  if (chargeInfo?.ReasonCode1) lines.push(`Denial Reason: ${chargeInfo.ReasonCode1}${chargeInfo.ReasonCodeDescription ? ` – ${chargeInfo.ReasonCodeDescription}` : ""}`);
+  if (chargeInfo?.ChargeAmount != null) lines.push(`Charge Amount: $${Number(chargeInfo.ChargeAmount).toFixed(2)}`);
+  if (chargeInfo?.DenialAmount != null) lines.push(`Denied Amount: $${Number(chargeInfo.DenialAmount).toFixed(2)}`);
+
+  const contextBlock = lines.length > 0 ? lines.join("\n") : "No charge details available.";
+
+  const systemPrompt =
+    "You are a medical billing specialist helping a denial management team. " +
+    "Write a clear, professional ticket description (2–4 sentences, under 200 words) that summarises the denial case " +
+    "and suggests the primary next action. Do not include any patient PHI beyond what is given.";
+
+  const userPrompt =
+    `Generate a ticket description for this denial management case:\n\n${contextBlock}\n\n` +
+    `Write a professional summary that explains what the ticket is about and what should be done next.`;
+
+  try {
+    const description = await callLlmText(systemPrompt, userPrompt);
+    return res.json({ description });
+  } catch (err) {
+    console.error("Error in POST /api/tickets/:id/generate-description:", err);
+    const msg = err instanceof Error ? err.message : String(err);
+    return res.status(500).json({ message: "Failed to generate description", error: msg.slice(0, 400) });
   }
 });
 
@@ -3989,6 +4310,284 @@ app.post("/api/tickets/:id/messages", async (req, res) => {
   return postTicketUserMessage(req, res, id);
 });
 
+/**
+/**
+ * PUT /api/tickets/:id/priority
+ * Updates the ticket priority. Only the ticket creator (CreatedById) who is an admin (positionId=3) can do this.
+ */
+/**
+ * DELETE /api/tickets/:id
+ * Hard-deletes a ticket. Only the ticket creator can do this.
+ */
+app.delete("/api/tickets/:id", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id < 1) return res.status(400).json({ message: "Invalid ticket id" });
+
+  const ticket = await prisma.systemTicket.findUnique({
+    where: { Id: id },
+    select: { Id: true, CreatedById: true },
+  });
+  if (!ticket) return res.status(404).json({ message: "Ticket not found" });
+
+  if (Number(ticket.CreatedById) !== Number(user.id)) {
+    return res.status(403).json({ message: "Only the ticket creator can delete this ticket" });
+  }
+
+  try {
+    // Delete related records first to avoid FK violations
+    await prisma.$executeRaw`DELETE FROM dbo.SystemTicketAssignee WHERE TicketId = ${id}`;
+    await prisma.$executeRaw`DELETE FROM dbo.SystemTicketEvent WHERE TicketId = ${id}`;
+    await prisma.$executeRaw`DELETE FROM dbo.SystemTicketAttachment WHERE TicketId = ${id}`;
+    await prisma.$executeRaw`DELETE FROM dbo.AppNotification WHERE TicketId = ${id}`;
+    await prisma.systemTicket.delete({ where: { Id: id } });
+    return res.json({ ok: true });
+  } catch (e) {
+    console.error("Error in DELETE /api/tickets/:id:", e);
+    return res.status(500).json({ message: "Failed to delete ticket", error: e instanceof Error ? e.message.slice(0, 400) : String(e) });
+  }
+});
+
+/**
+ * PUT /api/tickets/:id
+ * Edit ticket fields. Allowed for the ticket creator or any assignee.
+ */
+app.put("/api/tickets/:id", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id < 1) return res.status(400).json({ message: "Invalid ticket id" });
+
+  const ticket = await prisma.systemTicket.findUnique({
+    where: { Id: id },
+    select: { Id: true, CreatedById: true },
+  });
+  if (!ticket) return res.status(404).json({ message: "Ticket not found" });
+
+  // Check: creator OR assignee
+  const viewerId = Number(user.id);
+  const isCreator = Number(ticket.CreatedById) === viewerId;
+  let isAssignee = false;
+  if (!isCreator) {
+    const assigneeRows = await prisma.$queryRaw<{ UserId: number }[]>`
+      SELECT UserId FROM dbo.SystemTicketAssignee WHERE TicketId = ${id} AND UserId = ${viewerId}
+    `;
+    isAssignee = assigneeRows.length > 0;
+  }
+  if (!isCreator && !isAssignee) {
+    return res.status(403).json({ message: "Only the ticket creator or an assignee can edit this ticket" });
+  }
+
+  const { patientId, claimId, subject, priority, description, assigneeIds } = req.body ?? {};
+  const validPriority = ["High", "Medium", "Low"].includes(priority) ? (priority as string) : null;
+
+  try {
+    // Fetch current values to diff
+    const current = await prisma.$queryRaw<{ PatientId: number | null; ClaimId: number | null; Subject: string | null; Priority: string | null; Description: string | null }[]>`
+      SELECT PatientId, ClaimId, Subject, Priority, Description FROM dbo.SystemTicket WHERE Id = ${id}
+    `;
+    const cur = current[0];
+    const currentAssignees = await prisma.$queryRaw<{ UserId: number }[]>`
+      SELECT UserId FROM dbo.SystemTicketAssignee WHERE TicketId = ${id} ORDER BY UserId
+    `;
+    const currentAssigneeIds = currentAssignees.map((r) => r.UserId).sort((a, b) => a - b);
+
+    const newPatientId = patientId ? Number(patientId) : null;
+    const newClaimId = claimId ? Number(claimId) : null;
+    const newSubject = subject ? String(subject).slice(0, 500) : null;
+    const newPriority = validPriority ?? cur?.Priority ?? null;
+    const newDescription = description ? String(description).slice(0, 2000) : null;
+    const newAssigneeIds = Array.isArray(assigneeIds)
+      ? assigneeIds.map(Number).filter((n) => Number.isFinite(n) && n > 0).sort((a, b) => a - b)
+      : currentAssigneeIds;
+
+    // Build change summary
+    const changes: string[] = [];
+    if (newPatientId !== (cur?.PatientId ?? null)) changes.push(`Patient ID: ${cur?.PatientId ?? "—"} → ${newPatientId ?? "—"}`);
+    if (newClaimId !== (cur?.ClaimId ?? null)) changes.push(`Claim ID: ${cur?.ClaimId ?? "—"} → ${newClaimId ?? "—"}`);
+    if ((newSubject ?? "") !== (cur?.Subject ?? "")) changes.push("Subject updated");
+    if (newPriority !== (cur?.Priority ?? null)) changes.push(`Priority: ${cur?.Priority ?? "—"} → ${newPriority ?? "—"}`);
+    if ((newDescription ?? "") !== (cur?.Description ?? "")) changes.push("Description updated");
+
+    const assigneesChanged =
+      newAssigneeIds.length !== currentAssigneeIds.length ||
+      newAssigneeIds.some((id, i) => id !== currentAssigneeIds[i]);
+
+    await prisma.$executeRaw`
+      UPDATE dbo.SystemTicket SET
+        PatientId    = ${newPatientId},
+        ClaimId      = ${newClaimId},
+        Subject      = ${newSubject},
+        Priority     = ${newPriority},
+        Description  = ${newDescription},
+        UpdatedAt    = SYSUTCDATETIME()
+      WHERE Id = ${id}
+    `;
+
+    const authorName = [user.firstName, user.lastName].filter(Boolean).join(" ").trim() || user.email || `User ${user.id}`;
+
+    // Only call replaceAssignees if the list actually changed
+    if (assigneesChanged && newAssigneeIds.length > 0) {
+      changes.push("Assignees updated");
+      await TicketService.replaceAssignees(prisma, id, newAssigneeIds, {
+        reassignedById: viewerId,
+        reassignedByName: authorName,
+      });
+    }
+
+    // Record a single "Ticket edited" timeline event with a summary of what changed
+    const changeText = changes.length > 0
+      ? `Ticket edited by ${authorName}. Changes: ${changes.join("; ")}.`
+      : `Ticket edited by ${authorName}. No field changes detected.`;
+
+    await TicketService.recordEvent(prisma, id, "STATUS_CHANGED", {
+      text: changeText,
+      authorId: viewerId,
+      authorName,
+    });
+
+    return res.json({ ok: true });
+  } catch (e) {
+    console.error("Error in PUT /api/tickets/:id:", e);
+    return res.status(500).json({ message: "Failed to update ticket", error: e instanceof Error ? e.message.slice(0, 400) : String(e) });
+  }
+});
+
+app.put("/api/tickets/:id/priority", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  if (user.positionId !== 3) return res.status(403).json({ message: "Only admins can update priority" });
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) return res.status(400).json({ message: "Invalid ticket id" });
+
+  const { priority } = req.body ?? {};
+  if (!["High", "Medium", "Low"].includes(priority)) {
+    return res.status(400).json({ message: "Priority must be High, Medium, or Low" });
+  }
+
+  const ticket = await prisma.systemTicket.findUnique({ where: { Id: id }, select: { Id: true } });
+  if (!ticket) return res.status(404).json({ message: "Ticket not found" });
+
+  try {
+    await prisma.$executeRaw`
+      UPDATE dbo.SystemTicket SET Priority = ${priority}, UpdatedAt = SYSUTCDATETIME() WHERE Id = ${id}
+    `;
+    const authorName = [user.firstName, user.lastName].filter(Boolean).join(" ").trim() || user.email || `User ${user.id}`;
+    await TicketService.recordEvent(prisma, id, "STATUS_CHANGED", {
+      text: `Priority updated to ${priority}`,
+      authorId: Number(user.id),
+      authorName,
+    });
+    return res.json({ ok: true, priority });
+  } catch (e) {
+    console.error("Error in PUT /api/tickets/:id/priority:", e);
+    return res.status(500).json({ message: "Failed to update priority" });
+  }
+});
+
+/**
+ * POST /api/tickets/:id/notes
+ * Saves the note to dbo.ActionNote AND records a MANAGER_NOTE timeline event.
+ *
+ * dbo.ActionNote.PatientId references dbo.Patient, but SystemTicket stores external
+ * billing-system patient IDs (from ChargesReportData) that do not exist in dbo.Patient.
+ * The FK_ActionNote_Patient constraint has been marked NOCHECK via migration
+ * (2026-05-07-action-note-nocheck-patient-fk.sql) so inserts with external IDs succeed.
+ */
+app.post("/api/tickets/:id/notes", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id < 1) return res.status(400).json({ message: "Invalid ticket id" });
+
+  const allowed = await canAccessTicket(user, id);
+  if (!allowed) return res.status(403).json({ message: "Forbidden" });
+
+  const raw = (req.body ?? {}) as { text?: unknown };
+  const text = (typeof raw.text === "string" ? raw.text : "").trim();
+  if (!text) return res.status(400).json({ message: "text is required" });
+  if (text.length > 2000) return res.status(400).json({ message: "Note must be 2000 characters or less" });
+
+  const ticket = await prisma.systemTicket.findUnique({
+    where: { Id: id },
+    select: { Id: true, PatientId: true, ClaimId: true, Metadata: true },
+  });
+  if (!ticket) return res.status(404).json({ message: "Ticket not found" });
+
+  const authorId = Number(user.id);
+  const authorName =
+    [user.firstName, user.lastName].filter(Boolean).join(" ").trim() ||
+    user.email ||
+    (Number.isFinite(authorId) ? `User ${authorId}` : "User");
+
+  const patientId = ticket.PatientId ?? 0;
+  const claimId = ticket.ClaimId ?? null;
+
+  // Resolve ChargeId from ChargesReportData via the ticket's stored chargesReportDataId
+  let chargeId: number | null = null;
+  try {
+    const meta = ticket.Metadata ? (JSON.parse(ticket.Metadata) as Record<string, unknown>) : null;
+    const crdId = meta?.chargesReportDataId != null ? Number(meta.chargesReportDataId) : null;
+    if (crdId !== null && Number.isFinite(crdId)) {
+      const rows = await prisma.$queryRaw<{ ChargeId: number | null }[]>`
+        SELECT TOP 1 ChargeId FROM dbo.ChargesReportData WHERE Id = ${crdId}
+      `;
+      chargeId = rows[0]?.ChargeId ?? null;
+    }
+  } catch (e) {
+    console.warn("POST /api/tickets/:id/notes — could not resolve ChargeId:", e instanceof Error ? e.message : e);
+    chargeId = null;
+  }
+
+  const practiceId = 1;
+  const noteSource = "NS.PATIENT";
+  // CreatedBy is VARCHAR(15), ModifiedBy is VARCHAR(50)
+  const createdBy = authorName.slice(0, 15);
+  const modifiedBy = authorName.slice(0, 50);
+
+  try {
+    // 1. Insert into dbo.ActionNote.
+    //    FK_ActionNote_Patient, FK_ActionNote_Claim, FK_ActionNote_Charge are all NOCHECK
+    //    (see migrations 2026-05-07-action-note-nocheck-*.sql) so external IDs from
+    //    ChargesReportData (different ID space than local dbo tables) are accepted.
+    await prisma.$executeRaw`
+      INSERT INTO dbo.ActionNote
+        (PracticeId, PatientId, ChargeId, ClaimId, Note, NoteSourceCD,
+         HasAttachment, CreatedBy, CreatedDate, ModifiedBy, ModifiedDate, IsNote)
+      VALUES
+        (${practiceId}, ${patientId}, ${chargeId}, ${claimId}, ${text}, ${noteSource},
+         0, ${createdBy}, SYSUTCDATETIME(), ${modifiedBy}, SYSUTCDATETIME(), 1)
+    `;
+
+    // 2. Also record a MANAGER_NOTE event on the ticket timeline so it appears in history.
+    await TicketService.recordEvent(prisma, id, "MANAGER_NOTE", {
+      text,
+      authorId: Number.isFinite(authorId) ? authorId : null,
+      authorName,
+    });
+
+    await prisma.$executeRaw`
+      UPDATE dbo.SystemTicket SET UpdatedAt = SYSUTCDATETIME() WHERE Id = ${id}
+    `;
+
+    if (Number.isFinite(authorId) && authorId > 0) {
+      await TicketService.touchAssigneeActivity(prisma, id, authorId);
+    }
+
+    return res.status(201).json({ ok: true });
+  } catch (err) {
+    console.error("Error in POST /api/tickets/:id/notes:", err);
+    const msg = err instanceof Error ? err.message : String(err);
+    return res.status(500).json({ message: "Failed to save note", error: msg.slice(0, 400) });
+  }
+});
+
 app.get("/api/tickets/:id/attachments", async (req, res) => {
   const user = await requireAuth(req, res);
   if (!user) return;
@@ -4171,6 +4770,117 @@ app.post(
     }
 
     return res.status(201).json({ ok: true, files: outRows });
+  },
+);
+
+// Machine-to-machine: Playwright uploads the Search Eligibility screenshot by Temporal workflow ID.
+// Auth: X-Playwright-Key header must match PLAYWRIGHT_UPLOAD_KEY in .env (no user session required).
+app.post(
+  "/api/internal/tickets/by-workflow/:workflowId/attachments",
+  (req, res, next) => {
+    ticketAttachmentUpload.array("files", 5)(req, res, (err: unknown) => {
+      if (!err) return next();
+      const e = err as { code?: string; message?: string };
+      if (e?.code === "LIMIT_FILE_SIZE") {
+        res.status(400).json({ message: "Each file must be at most 15 MB" });
+        return;
+      }
+      if (e?.code === "LIMIT_FILE_COUNT" || e?.code === "LIMIT_UNEXPECTED_FILE") {
+        res.status(400).json({ message: "You can upload at most 5 files at once" });
+        return;
+      }
+      res.status(400).json({ message: e?.message || "Upload failed" });
+    });
+  },
+  async (req: Request, res: Response) => {
+    const serverKey = process.env.PLAYWRIGHT_UPLOAD_KEY?.trim();
+    if (!serverKey) {
+      return res.status(503).json({ message: "PLAYWRIGHT_UPLOAD_KEY not configured on server" });
+    }
+    const provided = ((req.headers["x-playwright-key"] as string | undefined) ?? "").trim();
+    if (provided !== serverKey) {
+      return res.status(401).json({ message: "Unauthorized" });
+    }
+
+    const workflowId = (req.params.workflowId ?? "").trim();
+    if (!workflowId) return res.status(400).json({ message: "workflowId is required" });
+
+    const id = await resolveSystemTicketIdByTemporalWorkflowId(workflowId);
+    if (!id) {
+      return res.status(404).json({ message: `No ticket found for workflow ${workflowId}` });
+    }
+
+    const files = (req as Request & { files?: UploadedTicketFile[] }).files;
+    if (!files?.length) return res.status(400).json({ message: "No files uploaded" });
+
+    try {
+      await ensureSystemTicketAttachmentTable(prisma);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.error("[Tickets] ensureSystemTicketAttachmentTable (playwright upload):", msg);
+      return res.status(500).json({
+        message: "Could not create attachment storage.",
+        error: msg.slice(0, 400),
+      });
+    }
+
+    const outRows: Record<string, unknown>[] = [];
+
+    for (const f of files) {
+      const displayName = f.originalname.slice(0, 480);
+      const mime = (f.mimetype || "image/png").slice(0, 180);
+      const safeBase = path
+        .basename(f.originalname)
+        .replace(/[^\w.\-()\[\] ]+/g, "_")
+        .trim()
+        .slice(0, 160);
+      const s3Filename = `${Date.now()}-${safeBase || "screenshot.png"}`;
+      const s3Key = ticketAttachmentKey(id, s3Filename);
+
+      try {
+        await uploadToS3({ key: s3Key, body: f.buffer, contentType: mime });
+        const inserted = await prisma.$queryRaw<{ Id: number }[]>`
+          INSERT INTO dbo.SystemTicketAttachment (TicketId, FileName, FileUrl, FileType, SourceStep, UploadedById, MetadataJson)
+          OUTPUT INSERTED.Id AS Id
+          VALUES (
+            ${id},
+            ${displayName},
+            ${s3Key},
+            ${mime},
+            'PLAYWRIGHT_SCREENSHOT',
+            NULL,
+            NULL
+          )
+        `;
+        const newId = inserted?.[0]?.Id;
+        const signedUrl = await getPresignedUrl(s3Key);
+        outRows.push({
+          Id: newId,
+          TicketId: id,
+          FileName: displayName,
+          FileUrl: signedUrl,
+          FileType: mime,
+          SourceStep: "PLAYWRIGHT_SCREENSHOT",
+          UploadedById: null,
+          MetadataJson: null,
+          CreatedAt: new Date().toISOString(),
+        });
+      } catch (err) {
+        console.error("POST /api/internal/tickets/by-workflow/:workflowId/attachments:", err);
+        const top = err instanceof Error ? err.message : String(err);
+        return res.status(500).json({ message: "Failed to save attachment", error: top.slice(0, 500) });
+      }
+    }
+
+    try {
+      await prisma.$executeRaw`
+        UPDATE dbo.SystemTicket SET UpdatedAt = SYSUTCDATETIME() WHERE Id = ${id}
+      `;
+    } catch {
+      /* ignore */
+    }
+
+    return res.status(201).json({ ok: true, ticketId: id, files: outRows });
   },
 );
 
@@ -4570,6 +5280,7 @@ function startTemporalTicketSyncLoop() {
         // When automation completes, merge manager assignees + notifications (idempotent).
         if (finalTaskCompleted && closeEventType === "WORKFLOW_EXECUTION_COMPLETED") {
           await TicketService.ensureDenialManagersAfterOhidHandoff(prisma, t.Id);
+          void generateAndSaveTicketDescription(t.Id);
         }
       }
     } catch (e) {
@@ -4890,6 +5601,7 @@ app.get("/api/temporal/workflows/:workflowId/history", async (req, res) => {
           workflow.closeEventType === "WORKFLOW_EXECUTION_COMPLETED"
         ) {
           await TicketService.ensureDenialManagersAfterOhidHandoff(prisma, ticket.Id);
+          void generateAndSaveTicketDescription(ticket.Id);
         }
       }
     } catch (e) {
@@ -6731,6 +7443,84 @@ function maskApiKeyForLogs(key: string): string {
   const k = (key ?? "").trim();
   if (k.length <= 8) return "***";
   return `${k.slice(0, 4)}…${k.slice(-4)}`;
+}
+
+/**
+ * Calls the active LLM provider with a system + user prompt and returns the text response.
+ * Reuses the same provider/key/model resolution as the rest of the LLM routes.
+ */
+async function callLlmText(systemPrompt: string, userPrompt: string): Promise<string> {
+  const settings = await getActiveLlmSettings();
+
+  const openaiKey = (process.env.LLM_API_KEY ?? "").trim();
+  const anthropicKey = (process.env.ANTHROPIC_API_KEY ?? "").trim();
+  const googleKey = (process.env.GOOGLE_API_KEY ?? "").trim();
+
+  if (settings.provider === "openai") {
+    if (!openaiKey) throw new Error("LLM_API_KEY is not configured.");
+    const r = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${openaiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: settings.model || "gpt-4o-mini",
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt },
+        ],
+        temperature: Number.isFinite(settings.temperature) ? settings.temperature : 0.7,
+        max_tokens: settings.maxTokens || 500,
+      }),
+    });
+    if (!r.ok) {
+      const err = await r.json().catch(() => ({})) as any;
+      throw new Error(`OpenAI error: ${err?.error?.message || r.statusText}`);
+    }
+    const d = await r.json() as any;
+    return (d?.choices?.[0]?.message?.content ?? "").trim();
+  }
+
+  if (settings.provider === "anthropic") {
+    if (!anthropicKey) throw new Error("ANTHROPIC_API_KEY is not configured.");
+    const r = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "x-api-key": anthropicKey, "anthropic-version": "2023-06-01", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: settings.model || "claude-3-haiku-20240307",
+        max_tokens: settings.maxTokens || 500,
+        temperature: Number.isFinite(settings.temperature) ? settings.temperature : 0.7,
+        system: systemPrompt,
+        messages: [{ role: "user", content: [{ type: "text", text: userPrompt }] }],
+      }),
+    });
+    if (!r.ok) {
+      const err = await r.json().catch(() => ({})) as any;
+      throw new Error(`Anthropic error: ${err?.error?.message || r.statusText}`);
+    }
+    const d = await r.json() as any;
+    return ((d?.content?.[0] as any)?.text ?? "").trim();
+  }
+
+  if (settings.provider === "google") {
+    if (!googleKey) throw new Error("GOOGLE_API_KEY is not configured.");
+    const model = settings.model || "gemini-1.5-flash";
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${googleKey}`;
+    const r = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
+        generationConfig: { temperature: settings.temperature, maxOutputTokens: settings.maxTokens || 500 },
+      }),
+    });
+    if (!r.ok) {
+      const err = await r.json().catch(() => ({})) as any;
+      throw new Error(`Google AI error: ${err?.error?.message || r.statusText}`);
+    }
+    const d = await r.json() as any;
+    return (d?.candidates?.[0]?.content?.parts?.[0]?.text ?? "").trim();
+  }
+
+  throw new Error(`Unsupported LLM provider: ${settings.provider}`);
 }
 
 async function getActiveLlmSettings(): Promise<LlmSettings> {

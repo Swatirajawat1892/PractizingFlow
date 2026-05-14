@@ -5965,7 +5965,6 @@ model SystemTicket {
   ProcessType        String               @db.VarChar(80)
   Status             String               @db.VarChar(50)
   AutomationStatus   String               @db.VarChar(50)
-  ManagerIdsCsv      String?              @db.NVarChar(Max)
   CreatedById        Int
   PatientId          Int?
   ClaimId            Int?
@@ -5973,6 +5972,9 @@ model SystemTicket {
   TemporalRunId      String?              @db.VarChar(200)
   ErrorMessage       String?              @db.NVarChar(Max)
   Metadata           String?              @db.NVarChar(Max)
+  Subject            String?              @db.NVarChar(500)
+  Priority           String?              @db.NVarChar(20)
+  Description        String?              @db.NVarChar(Max)
   CreatedAt          DateTime             @default(now())
   UpdatedAt          DateTime             @updatedAt
   Events             SystemTicketEvent[]

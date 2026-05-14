@@ -19,6 +19,8 @@ import UsersPage from "@/pages/users";
 import SettingsPage from "@/pages/settings";
 import TicketsPage from "@/pages/tickets";
 import TicketDetailsPage from "@/pages/ticket-details";
+import CreateTicketPage from "@/pages/create-ticket";
+import EditTicketPage from "@/pages/edit-ticket";
 import AdminPendingWriteOffsPage from "@/pages/admin-pending-write-offs";
 import Login from "@/pages/login";
 import ForgotPassword from "@/pages/forgot-password";
@@ -97,6 +99,8 @@ function Router() {
         <ProtectedRoute path="/no-payment-received" component={NoPaymentReceivedPage} />
         <ProtectedRoute path="/ai-assistant" component={AIDenialAssistant} />
         <ProtectedRoute path="/tickets" component={TicketsPage} />
+        <ProtectedRoute path="/tickets/new" component={CreateTicketPage} />
+        <ProtectedRoute path="/tickets/:id/edit" component={EditTicketPage} />
         <ProtectedRoute path="/tickets/:id" component={TicketDetailsPage} />
         <ProtectedRoute path="/admin/pending-write-offs" component={AdminPendingWriteOffsPage} />
         <ProtectedRoute path="/carc-rarc" component={CarcRarcPage} />

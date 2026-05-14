@@ -4,7 +4,6 @@
  */
 export const TICKET_LIFECYCLE_STATUSES = [
   "CREATED",
-  "IN_PROGRESS",
   "WAITING_FOR_SYSTEM",
   "WAITING_FOR_USER",
   "ESCALATED",
@@ -18,7 +17,6 @@ export type TicketLifecycleStatus = (typeof TICKET_LIFECYCLE_STATUSES)[number];
 
 export const TICKET_STATUS_MEANINGS: Record<TicketLifecycleStatus, string> = {
   CREATED: "Just created",
-  IN_PROGRESS: "Actively processing",
   WAITING_FOR_SYSTEM: "Automation running",
   WAITING_FOR_USER: "Needs human action",
   ESCALATED: "Idle escalation — admins notified",
@@ -28,9 +26,10 @@ export const TICKET_STATUS_MEANINGS: Record<TicketLifecycleStatus, string> = {
   CANCELLED: "Stopped",
 };
 
-/** UI label for lifecycle status (e.g. COMPLETED → "CLOSED"). */
+/** UI label for lifecycle status (e.g. COMPLETED → "CLOSED", WAITING_FOR_USER → "Open"). */
 export function lifecycleStatusDisplayLabel(status: string | null | undefined): string {
   const n = normalizeLegacyTicketStatus(status);
+  if (n === "WAITING_FOR_USER") return "OPEN";
   if (n === "COMPLETED") return "CLOSED";
   if (n === "WRITE_OFF") return "WRITE OFF";
   return n.replace(/_/g, " ");

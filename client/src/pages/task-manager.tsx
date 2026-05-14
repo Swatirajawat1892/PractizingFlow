@@ -67,6 +67,7 @@ export default function TaskManagerPage() {
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(10);
   const [statusFilter, setStatusFilter] = useState<string>("denied");
+  const [medicaidFilter, setMedicaidFilter] = useState<"ALL" | "YES" | "NO">("ALL");
   const [isExporting, setIsExporting] = useState(false);
 
   const initialReasonCode = useMemo((): ReasonCodeFilter => {
@@ -122,6 +123,7 @@ export default function TaskManagerPage() {
         pageSize: itemsPerPage,
         statusFilter,
         reasonCode,
+        medicaidFilter,
       },
     ],
     placeholderData: keepPreviousData,
@@ -133,44 +135,63 @@ export default function TaskManagerPage() {
           pageSize: number;
           statusFilter: string;
           reasonCode: string;
+          medicaidFilter: "ALL" | "YES" | "NO";
         },
       ];
 
-      if ((params.reasonCode ?? "").toUpperCase() !== "ALL") {
+      const isAllReasonCode = (params.reasonCode ?? "").toUpperCase() === "ALL";
+      const needsBulk = isAllReasonCode || params.medicaidFilter !== "ALL";
+
+      if (!needsBulk) {
+        // Fast path: pure server-side pagination, no client-side filtering needed.
         return fetchChargesPage(params);
       }
 
-      // "All" means: show only the supported reason codes, combined.
-      // We fetch a large page from each reason code and paginate the merged list client-side.
+      // Bulk fetch so we can filter/paginate entirely client-side.
       const BULK_PAGE_SIZE = 1000;
-      const list = await Promise.all(
-        REASON_CODE_TABS.map((rc) =>
-          fetchChargesPage({
-            page: 1,
-            pageSize: BULK_PAGE_SIZE,
-            statusFilter: params.statusFilter,
-            reasonCode: rc,
-          }),
-        ),
-      );
+      let allRecords: ChargeReportData[] = [];
 
-      const merged = list.flatMap((r) => r.data ?? []);
-      // Keep a stable, useful order across merged sources.
-      merged.sort((a: any, b: any) => Number(b?.Id ?? 0) - Number(a?.Id ?? 0));
+      if (isAllReasonCode) {
+        const list = await Promise.all(
+          REASON_CODE_TABS.map((rc) =>
+            fetchChargesPage({
+              page: 1,
+              pageSize: BULK_PAGE_SIZE,
+              statusFilter: params.statusFilter,
+              reasonCode: rc,
+            }),
+          ),
+        );
+        allRecords = list.flatMap((r) => r.data ?? []);
+      } else {
+        const result = await fetchChargesPage({
+          page: 1,
+          pageSize: BULK_PAGE_SIZE,
+          statusFilter: params.statusFilter,
+          reasonCode: params.reasonCode,
+        });
+        allRecords = result.data ?? [];
+      }
 
-      const total = merged.length;
+      // Apply medicaid filter.
+      let filtered = allRecords;
+      if (params.medicaidFilter === "YES") {
+        filtered = allRecords.filter((r: any) => r.IsMedicaidCharge === true);
+      } else if (params.medicaidFilter === "NO") {
+        filtered = allRecords.filter((r: any) => r.IsMedicaidCharge !== true);
+      }
+
+      // Sort by Id descending for consistent ordering.
+      filtered.sort((a: any, b: any) => Number(b?.Id ?? 0) - Number(a?.Id ?? 0));
+
+      // Client-side pagination.
+      const total = filtered.length;
       const totalPages = Math.max(1, Math.ceil(total / params.pageSize));
       const safePage = Math.max(1, Math.min(params.page, totalPages));
       const start = (safePage - 1) * params.pageSize;
-      const data = merged.slice(start, start + params.pageSize);
+      const data = filtered.slice(start, start + params.pageSize);
 
-      return {
-        data,
-        total,
-        page: safePage,
-        pageSize: params.pageSize,
-        totalPages,
-      };
+      return { data, total, page: safePage, pageSize: params.pageSize, totalPages };
     },
   });
 
@@ -561,22 +582,44 @@ export default function TaskManagerPage() {
         </div>
       </div>
 
-      <Tabs value={reasonCode} onValueChange={handleReasonCodeChange}>
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <Tabs value={reasonCode} onValueChange={handleReasonCodeChange}>
+          <div className="space-y-2">
+            <div className="text-sm font-medium text-muted-foreground">Filter by</div>
+            <TabsList className="w-fit">
+              {REASON_CODE_FILTERS.map((code) => (
+                <TabsTrigger
+                  key={code}
+                  value={code}
+                  className="cursor-pointer data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-none"
+                >
+                  {code === "ALL" ? "All" : code}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </div>
+        </Tabs>
+
         <div className="space-y-2">
-          <div className="text-sm font-medium text-muted-foreground">Filter by</div>
-          <TabsList className="w-fit">
-            {REASON_CODE_FILTERS.map((code) => (
-              <TabsTrigger
-                key={code}
-                value={code}
-                className="cursor-pointer data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-none"
+          <div className="text-sm font-medium text-muted-foreground">Is Medicaid Charge</div>
+          <div className="flex items-center gap-1 rounded-md bg-muted p-1">
+            {(["ALL", "YES", "NO"] as const).map((opt) => (
+              <button
+                key={opt}
+                type="button"
+                onClick={() => { setMedicaidFilter(opt); setCurrentPage(1); }}
+                className={`px-3 py-1 rounded text-sm font-medium transition-colors cursor-pointer ${
+                  medicaidFilter === opt
+                    ? "bg-blue-600 text-white shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
               >
-                {code === "ALL" ? "All" : code}
-              </TabsTrigger>
+                {opt === "ALL" ? "All" : opt === "YES" ? "Yes" : "No"}
+              </button>
             ))}
-          </TabsList>
+          </div>
         </div>
-      </Tabs>
+      </div>
 
       <Card>
         <CardHeader className="pb-4">
@@ -630,13 +673,14 @@ export default function TaskManagerPage() {
                   <TableHead className="text-right">Amount</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead>Reason Code</TableHead>
+                  <TableHead className="whitespace-nowrap">Medicaid</TableHead>
                   <TableHead className="w-[80px] text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {paginatedData.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={9} className="h-24 text-center text-muted-foreground">
+                    <TableCell colSpan={10} className="h-24 text-center text-muted-foreground">
                       {reasonCode === "ALL" ? "No records found." : `No ${reasonCode} records found.`}
                     </TableCell>
                   </TableRow>
@@ -707,6 +751,18 @@ export default function TaskManagerPage() {
                             </div>
                           ) : (
                             <span className="text-muted-foreground">-</span>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          {r.IsMedicaidCharge ? (
+                            <Badge
+                              variant="outline"
+                              className="bg-blue-50 text-blue-700 border-blue-200 shadow-none text-xs"
+                            >
+                              Yes
+                            </Badge>
+                          ) : (
+                            <span className="text-muted-foreground text-xs">No</span>
                           )}
                         </TableCell>
                         <TableCell className="text-right">

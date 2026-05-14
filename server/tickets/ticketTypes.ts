@@ -27,6 +27,8 @@ export type SystemTicketEventType =
   | "MANAGER_NOTE"
   | "STATUS_CHANGED";
 
+export type TicketPriority = "High" | "Medium" | "Low";
+
 export type SystemTicketPublic = {
   id: number;
   ticketNumber: string;
@@ -42,6 +44,7 @@ export type SystemTicketPublic = {
   temporalRunId: string | null;
   errorMessage: string | null;
   metadata: unknown;
+  priority: TicketPriority;
   createdAt: string;
   updatedAt: string;
 };
@@ -70,6 +73,9 @@ export function toSystemTicketPublic(row: SystemTicket): SystemTicketPublic {
     temporalRunId: row.TemporalRunId ?? null,
     errorMessage: row.ErrorMessage ?? null,
     metadata,
+    priority: (["High", "Medium", "Low"].includes((row as any).Priority ?? "")
+      ? (row as any).Priority
+      : "Medium") as TicketPriority,
     createdAt: row.CreatedAt.toISOString(),
     updatedAt: row.UpdatedAt.toISOString(),
   };

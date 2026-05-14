@@ -469,6 +469,13 @@ export const TicketService = {
     }
 
     await TicketService.assignToUsers(prisma, ticketId, coreIds);
+
+    // Set default priority to Medium on auto-assignment if not already set.
+    await prisma.$executeRaw`
+      UPDATE dbo.SystemTicket
+      SET Priority = COALESCE(Priority, 'Medium'), UpdatedAt = SYSUTCDATETIME()
+      WHERE Id = ${ticketId}
+    `;
   },
 
   /**
@@ -486,7 +493,7 @@ export const TicketService = {
       throw new Error("At least one assignee is required");
     }
 
-    // Load existing assignees so we can ADD the new one(s) without removing current ones.
+    // Load existing assignees so we can track who is being removed vs newly added.
     const priorAssignees = await prisma.$queryRaw<{ UserId: number }[]>`
       SELECT UserId FROM dbo.SystemTicketAssignee WHERE TicketId = ${ticketId}
     `;
@@ -494,17 +501,20 @@ export const TicketService = {
       (priorAssignees ?? []).map((r) => Number((r as { UserId: number }).UserId)).filter((n) => Number.isFinite(n)),
     );
 
-    // Only insert users who are not already assigned (no DELETE — additive only).
-    const newlyAssignedIds = incomingIds.filter((u) => !priorSet.has(u));
-    for (const u of newlyAssignedIds) {
+    // DELETE all existing assignees, then INSERT only the new selection (true replace).
+    await prisma.$executeRaw`
+      DELETE FROM dbo.SystemTicketAssignee WHERE TicketId = ${ticketId}
+    `;
+    for (const u of incomingIds) {
       await prisma.$executeRaw`
         INSERT INTO dbo.SystemTicketAssignee (TicketId, UserId)
         VALUES (${ticketId}, ${u})
       `;
     }
 
-    // ids = all assignees (prior + new) for the CSV and event payload.
-    const ids = Array.from(new Set(Array.from(priorSet).concat(incomingIds))).sort((a, b) => a - b);
+    // ids = the new assignee list; newlyAssignedIds = those not previously assigned (for notifications).
+    const ids = [...incomingIds].sort((a, b) => a - b);
+    const newlyAssignedIds = incomingIds.filter((u) => !priorSet.has(u));
     const mergedCsv = ids.join(",");
     await prisma.$executeRaw`
       UPDATE dbo.SystemTicket SET ManagerIdsCsv = ${mergedCsv}, UpdatedAt = SYSUTCDATETIME() WHERE Id = ${ticketId}
@@ -563,8 +573,8 @@ export const TicketService = {
 
     const eventText =
       newlyAssignedIds.length > 0
-        ? `${newlyAddedLabels.join(", ")} added as assignee${newlyAssignedIds.length > 1 ? "s" : ""}. All assignees: ${allAssigneeLabels.join(", ")}.`
-        : `No new assignees added (already assigned). Current assignees: ${allAssigneeLabels.join(", ")}.`;
+        ? `Assignees replaced. New assignees: ${allAssigneeLabels.join(", ")}.`
+        : `Assignees replaced (same selection). Current assignees: ${allAssigneeLabels.join(", ")}.`;
 
     await recordEventDb(prisma, ticketId, "TICKET_REASSIGNED", {
       text: eventText,

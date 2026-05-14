@@ -39,7 +39,7 @@ import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
-import { ChevronLeft, ChevronRight, Copy, Eye, ListChecks, MessageSquare, MoreHorizontal, RefreshCw } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight, Copy, Download, Eye, FileCheck2, Filter, ListChecks, MessageSquare, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Tickets, Trash2, X } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/useAuth";
 import {
@@ -77,6 +77,7 @@ type TicketRow = {
   temporalRunId: string | null;
   errorMessage: string | null;
   metadata: unknown;
+  priority: "High" | "Medium" | "Low";
   createdAt: string;
   updatedAt: string;
   assignedUsers?: TicketAssignee[];
@@ -90,22 +91,33 @@ function statusBadgeVariant(status: string): "default" | "secondary" | "destruct
   const s = normalizeLegacyTicketStatus(status);
   switch (s) {
     case "FAILED":
-      return "destructive";
-    case "WAITING_FOR_USER":
-      return "secondary";
     case "ESCALATED":
       return "destructive";
-    case "WRITE_OFF":
-      return "secondary";
     case "COMPLETED":
     case "CANCELLED":
       return "outline";
     case "WAITING_FOR_SYSTEM":
-    case "IN_PROGRESS":
       return "default";
-    case "CREATED":
     default:
-      return "secondary";
+      return "outline";
+  }
+}
+
+function statusBadgeClassName(status: string): string {
+  const s = normalizeLegacyTicketStatus(status);
+  switch (s) {
+    case "WAITING_FOR_USER":
+      return "border-blue-500 bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300";
+    case "COMPLETED":
+      return "border-emerald-500 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300";
+    case "WRITE_OFF":
+      return "border-amber-500 bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300";
+    case "ESCALATED":
+      return "border-red-500 bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300";
+    case "FAILED":
+      return "border-red-500 bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300";
+    default:
+      return "";
   }
 }
 
@@ -151,20 +163,35 @@ export default function TicketsPage() {
   const [, navigate] = useLocation();
   const { user: authUser } = useAuth();
   const canUpdateStatus = userCanUpdateTicketStatus(authUser ?? null);
+  const isAdminUser = Number((authUser as { positionId?: unknown } | null)?.positionId) === 3;
+  const isManagerUser = Number((authUser as { positionId?: unknown } | null)?.positionId) === 5;
   const PAGE_SIZE = 20;
-  const [statusFilter, setStatusFilter] = useState<SystemTicketStatus | "ALL">("ALL");
+  const [statusFilter, setStatusFilter] = useState<SystemTicketStatus | "ALL">("WAITING_FOR_USER");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sortOrder, setSortOrder] = useState<"newest" | "oldest">("newest");
+  const [assigneeFilter, setAssigneeFilter] = useState<string>("ALL");
+  const [reporterFilter, setReporterFilter] = useState<string>("ALL");
+  const [priorityFilter, setPriorityFilter] = useState<"ALL" | "High" | "Medium" | "Low">("ALL");
+  const [myTicketsOnly, setMyTicketsOnly] = useState(false);
+  const [sourceFilter, setSourceFilter] = useState<"ALL" | "MANUAL" | "AUTOMATION">("ALL");
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [page, setPage] = useState(1);
   const lastErrorRef = useRef<string | null>(null);
   const [noteTicket, setNoteTicket] = useState<TicketRow | null>(null);
   const [noteText, setNoteText] = useState("");
+  const [priorityTicket, setPriorityTicket] = useState<TicketRow | null>(null);
+  const [priorityChoice, setPriorityChoice] = useState<"High" | "Medium" | "Low">("Medium");
+  const [deleteTicket, setDeleteTicket] = useState<TicketRow | null>(null);
   const [statusTicket, setStatusTicket] = useState<TicketRow | null>(null);
   const [statusChoice, setStatusChoice] = useState<SystemTicketStatus>("CREATED");
   const [statusCloseNote, setStatusCloseNote] = useState("");
   const [statusClosureFiles, setStatusClosureFiles] = useState<File[]>([]);
+  const [closureError, setClosureError] = useState("");
   const statusClosureFileInputRef = useRef<HTMLInputElement | null>(null);
   const [statusWriteOffApproverIds, setStatusWriteOffApproverIds] = useState<number[]>([]);
   const [statusWriteOffRequestNote, setStatusWriteOffRequestNote] = useState("");
   const [statusWriteOffFiles, setStatusWriteOffFiles] = useState<File[]>([]);
+  const [writeOffError, setWriteOffError] = useState("");
   const statusWriteOffFileInputRef = useRef<HTMLInputElement | null>(null);
 
   type WriteOffApproverRow = { id: number; name: string; userName: string | null };
@@ -182,13 +209,25 @@ export default function TicketsPage() {
   });
   const writeOffApprovers = writeOffApproversPayload?.data ?? [];
 
+  type UserRow = { id: number; name: string };
+  const { data: allUsersPayload } = useQuery<{ data: UserRow[] }>({
+    queryKey: ["/api/users/all"],
+    enabled: isAdminUser || isManagerUser,
+    queryFn: async () => {
+      const res = await fetch("/api/users/all", { credentials: "include" });
+      if (!res.ok) throw new Error("Failed to load users");
+      return (await res.json()) as { data: UserRow[] };
+    },
+  });
+  const allUsers = allUsersPayload?.data ?? [];
+
   const addMessageMutation = useMutation({
     mutationFn: async ({ ticketId, text }: { ticketId: number; text: string }) => {
-      const res = await fetch(`/api/tickets/messages`, {
+      const res = await fetch(`/api/tickets/${ticketId}/notes`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ticketId, text }),
+        body: JSON.stringify({ text }),
       });
       if (!res.ok) {
         const raw = (await res.text()) || res.statusText;
@@ -208,18 +247,68 @@ export default function TicketsPage() {
       void queryClient.invalidateQueries({ queryKey: [`/api/tickets/${vars.ticketId}/history`] });
       void queryClient.invalidateQueries({ queryKey: [`/api/tickets/${vars.ticketId}`] });
       toast({
-        title: "Comment saved",
-        description: "Your comment was saved. Ticket status was not changed.",
+        title: "Note saved",
+        description: "Your note was saved to ActionNote. Ticket status was not changed.",
       });
       setNoteTicket(null);
       setNoteText("");
     },
     onError: (err: Error) => {
       toast({
-        title: "Could not save comment",
+        title: "Could not save note",
         description: err.message.slice(0, 400),
         variant: "destructive",
       });
+    },
+  });
+
+  const deleteTicketMutation = useMutation({
+    mutationFn: async (ticketId: number) => {
+      const res = await fetch(`/api/tickets/${ticketId}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+      if (!res.ok) {
+        const raw = (await res.text()) || res.statusText;
+        let msg = raw.slice(0, 400);
+        try { const p = JSON.parse(raw) as { message?: string }; if (p.message) msg = p.message; } catch { /* keep */ }
+        throw new Error(msg);
+      }
+      return ticketId;
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["/api/tickets"] });
+      toast({ title: "Ticket deleted" });
+      setDeleteTicket(null);
+    },
+    onError: (err) => {
+      toast({ title: "Failed to delete ticket", description: (err as Error).message, variant: "destructive" });
+    },
+  });
+
+  const updatePriorityMutation = useMutation({
+    mutationFn: async ({ ticketId, priority }: { ticketId: number; priority: string }) => {
+      const res = await fetch(`/api/tickets/${ticketId}/priority`, {
+        method: "PUT",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ priority }),
+      });
+      if (!res.ok) {
+        const raw = (await res.text()) || res.statusText;
+        let msg = raw.slice(0, 400);
+        try { const p = JSON.parse(raw) as { message?: string }; if (p.message) msg = p.message; } catch { /* keep */ }
+        throw new Error(msg);
+      }
+      return (await res.json()) as { ok: boolean; priority: string };
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["/api/tickets"] });
+      toast({ title: "Priority updated" });
+      setPriorityTicket(null);
+    },
+    onError: (err) => {
+      toast({ title: "Failed to update priority", description: (err as Error).message, variant: "destructive" });
     },
   });
 
@@ -396,16 +485,119 @@ export default function TicketsPage() {
 
   const rows = data?.data ?? [];
 
+  const statusCounts = useMemo(() => {
+    const counts = { all: 0, open: 0, closed: 0, writeOff: 0, escalated: 0 };
+    const myId = Number((authUser as any)?.id);
+    let base = myTicketsOnly && myId
+      ? rows.filter((r) => r.createdBy?.id === myId)
+      : [...rows];
+    // Apply same non-status filters so cards match the visible list
+    const q = searchQuery.trim().toLowerCase();
+    if (q) base = base.filter((r) =>
+      r.ticketNumber.toLowerCase().includes(q) ||
+      String(r.patientId ?? "").includes(q) ||
+      String(r.claimId ?? "").includes(q),
+    );
+    if (assigneeFilter !== "ALL") {
+      const aid = Number(assigneeFilter);
+      base = base.filter((r) => r.assignedUsers?.some((u) => u.id === aid));
+    }
+    if (priorityFilter !== "ALL") {
+      base = base.filter((r) => r.priority === priorityFilter);
+    }
+    if (sourceFilter !== "ALL") {
+      base = base.filter((r) => r.source === sourceFilter);
+    }
+    for (const r of base) {
+      const s = normalizeLegacyTicketStatus(r.status);
+      counts.all++;
+      if (s === "WAITING_FOR_USER") counts.open++;
+      else if (s === "COMPLETED") counts.closed++;
+      else if (s === "WRITE_OFF") counts.writeOff++;
+      else if (s === "ESCALATED") counts.escalated++;
+    }
+    return counts;
+  }, [rows, myTicketsOnly, authUser, searchQuery, assigneeFilter, priorityFilter, sourceFilter]);
+
   const filtered = useMemo(() => {
-    if (statusFilter === "ALL") return rows;
-    return rows.filter((r) => normalizeLegacyTicketStatus(r.status) === statusFilter);
-  }, [rows, statusFilter]);
+    let result = statusFilter === "ALL" ? rows : rows.filter((r) => normalizeLegacyTicketStatus(r.status) === statusFilter);
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      result = result.filter((r) =>
+        r.ticketNumber.toLowerCase().includes(q) ||
+        String(r.patientId ?? "").includes(q) ||
+        String(r.claimId ?? "").includes(q),
+      );
+    }
+    if (assigneeFilter !== "ALL") {
+      const aid = Number(assigneeFilter);
+      result = result.filter((r) => r.assignedUsers?.some((u) => u.id === aid));
+    }
+    if (reporterFilter !== "ALL") {
+      const rid = Number(reporterFilter);
+      result = result.filter((r) => r.createdBy?.id === rid);
+    }
+    if (priorityFilter !== "ALL") {
+      result = result.filter((r) => (r.priority || "Medium") === priorityFilter);
+    }
+    if (myTicketsOnly) {
+      const myId = Number((authUser as any)?.id);
+      if (myId) result = result.filter((r) => r.createdBy?.id === myId);
+    }
+    if (sourceFilter !== "ALL") {
+      result = result.filter((r) => r.source === sourceFilter);
+    }
+    result = [...result].sort((a, b) => {
+      const diff = new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+      return sortOrder === "newest" ? diff : -diff;
+    });
+    return result;
+  }, [rows, statusFilter, searchQuery, sortOrder, assigneeFilter, reporterFilter, priorityFilter, myTicketsOnly, sourceFilter, authUser]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
   const paginated = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
-  useEffect(() => { setPage(1); }, [statusFilter]);
+  const isFiltered =
+    statusFilter !== "ALL" ||
+    searchQuery.trim() !== "" ||
+    assigneeFilter !== "ALL" ||
+    reporterFilter !== "ALL" ||
+    priorityFilter !== "ALL" ||
+    sourceFilter !== "ALL";
+
+  function exportToCsv() {
+    const headers = ["Ticket No", "Status", "Patient Id", "Claim Id", "Assignees", "Reporter", "Updated"];
+    const escapeCell = (v: unknown) => {
+      const s = String(v ?? "").replace(/"/g, '""');
+      return `"${s}"`;
+    };
+    const csvRows = [
+      headers.map(escapeCell).join(","),
+      ...filtered.map((r) =>
+        [
+          r.ticketNumber,
+          lifecycleStatusDisplayLabel(r.status),
+          r.patientId ?? "",
+          r.claimId ?? "",
+          r.assignedUsers?.map((u) => u.name).join("; ") ?? "",
+          r.createdBy?.name ?? "",
+          new Date(r.updatedAt).toLocaleString(),
+        ]
+          .map(escapeCell)
+          .join(","),
+      ),
+    ];
+    const blob = new Blob([csvRows.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `tickets-export-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  useEffect(() => { setPage(1); }, [statusFilter, searchQuery, sortOrder, assigneeFilter, reporterFilter, priorityFilter]);
 
   function openNoteDialog(t: TicketRow) {
     setNoteTicket(t);
@@ -414,6 +606,74 @@ export default function TicketsPage() {
 
   return (
     <div className="space-y-6">
+      {/* Update Priority Dialog */}
+      {/* Delete ticket confirmation */}
+      <Dialog open={deleteTicket !== null} onOpenChange={(open) => { if (!open) setDeleteTicket(null); }}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Delete ticket</DialogTitle>
+            <DialogDescription>
+              Are you sure you want to permanently delete{" "}
+              <span className="font-medium">{deleteTicket?.ticketNumber}</span>?
+              This action <span className="font-semibold text-destructive">cannot be undone</span>.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" className="cursor-pointer" onClick={() => setDeleteTicket(null)} disabled={deleteTicketMutation.isPending}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              className="cursor-pointer"
+              disabled={deleteTicketMutation.isPending}
+              onClick={() => deleteTicket && deleteTicketMutation.mutate(deleteTicket.id)}
+            >
+              {deleteTicketMutation.isPending ? "Deleting..." : "Delete ticket"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={priorityTicket !== null} onOpenChange={(open) => { if (!open) setPriorityTicket(null); }}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Update priority</DialogTitle>
+            <DialogDescription>
+              Set a new priority for ticket{" "}
+              <span className="font-medium">{priorityTicket?.ticketNumber}</span>.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <Label className="text-xs font-medium">Priority</Label>
+            <Select value={priorityChoice} onValueChange={(v) => setPriorityChoice(v as "High" | "Medium" | "Low")}>
+              <SelectTrigger className="h-9 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="High">High</SelectItem>
+                <SelectItem value="Medium">Medium</SelectItem>
+                <SelectItem value="Low">Low</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" className="text-xs h-9" onClick={() => setPriorityTicket(null)}>
+              Cancel
+            </Button>
+            <Button
+              className="text-xs h-9"
+              disabled={updatePriorityMutation.isPending}
+              onClick={() => {
+                if (!priorityTicket) return;
+                updatePriorityMutation.mutate({ ticketId: priorityTicket.id, priority: priorityChoice });
+              }}
+            >
+              {updatePriorityMutation.isPending ? "Saving…" : "Save priority"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog
         open={noteTicket !== null}
         onOpenChange={(open) => {
@@ -425,11 +685,11 @@ export default function TicketsPage() {
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle className="text-base">Add ticket comment</DialogTitle>
+            <DialogTitle className="text-base">Add Note</DialogTitle>
             <DialogDescription className="text-xs text-left">
               {noteTicket ? (
                 <>
-                  Saved to the timeline for{" "}
+                  Saved to <span className="font-medium text-foreground">ActionNote</span> and the timeline for{" "}
                   <span className="font-medium text-foreground">{noteTicket.ticketNumber}</span>. This does not change
                   ticket status — use Update status from the row menu if needed.
                 </>
@@ -437,21 +697,21 @@ export default function TicketsPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-2 py-1">
-            <Label htmlFor="ticket-manager-comment" className="text-xs">
-              Comment
+            <Label htmlFor="ticket-manager-note" className="text-xs">
+              Note
             </Label>
             <Textarea
-              id="ticket-manager-comment"
+              id="ticket-manager-note"
               value={noteText}
               onChange={(e) => setNoteText(e.target.value)}
-              placeholder="Enter your comment or next step…"
+              placeholder="Enter your note or next step…"
               rows={5}
               className="text-sm resize-y min-h-[100px]"
               disabled={addMessageMutation.isPending}
-              maxLength={8000}
+              maxLength={2000}
             />
             <div className="text-[11px] text-muted-foreground tabular-nums text-right">
-              {noteText.length} / 8000
+              {noteText.length} / 2000
             </div>
           </div>
           <DialogFooter className="gap-2 sm:gap-0">
@@ -476,7 +736,7 @@ export default function TicketsPage() {
                 addMessageMutation.mutate({ ticketId: noteTicket.id, text: noteText.trim() });
               }}
             >
-              {addMessageMutation.isPending ? "Saving…" : "Save comment"}
+              {addMessageMutation.isPending ? "Saving…" : "Save Note"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -524,12 +784,14 @@ export default function TicketsPage() {
                 if (v !== "COMPLETED") {
                   setStatusCloseNote("");
                   setStatusClosureFiles([]);
+                  setClosureError("");
                   if (statusClosureFileInputRef.current) statusClosureFileInputRef.current.value = "";
                 }
                 if (v !== "WRITE_OFF") {
                   setStatusWriteOffApproverIds([]);
                   setStatusWriteOffRequestNote("");
                   setStatusWriteOffFiles([]);
+                  setWriteOffError("");
                   if (statusWriteOffFileInputRef.current) statusWriteOffFileInputRef.current.value = "";
                 }
               }}
@@ -610,12 +872,12 @@ export default function TicketsPage() {
                 </p>
                 <div className="grid gap-2 pt-1">
                   <Label htmlFor="ticket-status-writeoff-note" className="text-xs">
-                    Request note (optional)
+                    Request note <span className="text-muted-foreground font-normal">(required if no document)</span>
                   </Label>
                   <Textarea
                     id="ticket-status-writeoff-note"
                     value={statusWriteOffRequestNote}
-                    onChange={(e) => setStatusWriteOffRequestNote(e.target.value)}
+                    onChange={(e) => { setStatusWriteOffRequestNote(e.target.value); if (e.target.value.trim()) setWriteOffError(""); }}
                     placeholder="Context for approvers (shown on ticket details and timeline)…"
                     rows={3}
                     className="text-sm resize-y min-h-[72px]"
@@ -628,7 +890,7 @@ export default function TicketsPage() {
                 </div>
                 <div className="grid gap-2 pt-1">
                   <Label htmlFor="ticket-status-writeoff-files" className="text-xs">
-                    Supporting documents (optional)
+                    Supporting documents <span className="text-muted-foreground font-normal">(required if no note)</span>
                   </Label>
                   <Input
                     ref={statusWriteOffFileInputRef}
@@ -661,6 +923,7 @@ export default function TicketsPage() {
                         });
                       }
                       setStatusWriteOffFiles(next);
+                      if (next.length > 0) setWriteOffError("");
                     }}
                   />
                   <p className="text-[11px] text-muted-foreground leading-relaxed">
@@ -676,18 +939,21 @@ export default function TicketsPage() {
                       ))}
                     </ul>
                   ) : null}
+                  {writeOffError && (
+                    <p className="text-[11px] text-red-500">{writeOffError}</p>
+                  )}
                 </div>
               </div>
             ) : null}
             {statusChoice === "COMPLETED" ? (
               <div className="grid gap-2 pt-2">
                 <Label htmlFor="ticket-status-closure-note" className="text-xs">
-                  Closure note
+                  Closure Note <span className="text-muted-foreground font-normal">(required if no attachment)</span>
                 </Label>
                 <Textarea
                   id="ticket-status-closure-note"
                   value={statusCloseNote}
-                  onChange={(e) => setStatusCloseNote(e.target.value)}
+                  onChange={(e) => { setStatusCloseNote(e.target.value); if (e.target.value.trim()) setClosureError(""); }}
                   placeholder="Reason or summary for closing this ticket…"
                   rows={4}
                   className="text-sm resize-y min-h-[88px]"
@@ -732,6 +998,7 @@ export default function TicketsPage() {
                         });
                       }
                       setStatusClosureFiles(next);
+                      if (next.length > 0) setClosureError("");
                     }}
                   />
                   <p className="text-[11px] text-muted-foreground leading-relaxed">
@@ -748,6 +1015,9 @@ export default function TicketsPage() {
                     </ul>
                   ) : null}
                 </div>
+                {closureError && (
+                  <p className="text-[11px] text-red-500">{closureError}</p>
+                )}
               </div>
             ) : null}
           </div>
@@ -777,6 +1047,18 @@ export default function TicketsPage() {
                 if (!Number.isFinite(tid) || tid < 1) return;
                 if (statusChoice === "WRITE_OFF") {
                   if (statusWriteOffApproverIds.length === 0) return;
+                  if (!statusWriteOffRequestNote.trim() && statusWriteOffFiles.length === 0) {
+                    setWriteOffError("Please enter a request note or attach at least one supporting document.");
+                    return;
+                  }
+                  setWriteOffError("");
+                }
+                if (statusChoice === "COMPLETED") {
+                  if (!statusCloseNote.trim() && statusClosureFiles.length === 0) {
+                    setClosureError("Please enter a closure note or attach at least one file.");
+                    return;
+                  }
+                  setClosureError("");
                 }
                 updateStatusMutation.mutate({
                   ticketId: tid,
@@ -800,31 +1082,270 @@ export default function TicketsPage() {
         </DialogContent>
       </Dialog>
 
-      <div className="flex items-start justify-between gap-4 flex-wrap">
+      {/* Page header */}
+      <div className="flex items-center justify-between gap-4 flex-wrap">
         <div>
-          <h1 className="text-xl font-heading font-semibold tracking-tight">System Tickets</h1>
+          <h1 className="text-xl font-heading font-semibold tracking-tight">
+            {myTicketsOnly ? "My Tickets" : "All Tickets"}
+          </h1>
           <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
-            Track automation runs and their current state.
+            {myTicketsOnly ? "Showing tickets created by you." : "View and manage all tickets across the system."}
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as any)}>
-            <SelectTrigger className="w-[200px] text-xs h-9">
-              <SelectValue placeholder="Filter by status" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="ALL">All statuses</SelectItem>
-              {TICKET_LIFECYCLE_STATUSES.map((s) => (
-                <SelectItem key={s} value={s}>
-                  {statusSelectLabel(s)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Button variant="outline" onClick={() => refetch()} disabled={isFetching} className="text-xs h-9">
+          {(isAdminUser || isManagerUser) && (
+            <Link href="/tickets/new">
+              <Button size="sm" className="text-xs h-9 gap-1.5 cursor-pointer">
+                <Plus className="h-3.5 w-3.5" />
+                Create Ticket
+              </Button>
+            </Link>
+          )}
+          <Button
+            variant={myTicketsOnly ? "default" : "outline"}
+            size="sm"
+            className="text-xs h-9 cursor-pointer"
+            onClick={() => { setMyTicketsOnly((v) => !v); setPage(1); }}
+          >
+            My Tickets
+          </Button>
+          <Button variant="outline" onClick={() => refetch()} disabled={isFetching} className="text-xs h-9 cursor-pointer">
             <RefreshCw className={isFetching ? "mr-2 h-4 w-4 animate-spin" : "mr-2 h-4 w-4"} />
             Refresh
           </Button>
+        </div>
+      </div>
+
+      {/* Stat cards */}
+      <div className="grid grid-cols-5 gap-3">
+        {[
+          {
+            label: "All",
+            count: statusCounts.all,
+            filter: "ALL" as const,
+            icon: <Tickets className="h-5 w-5" />,
+            color: "text-blue-600",
+            bg: "bg-blue-50 dark:bg-blue-950/40",
+          },
+          {
+            label: "Open",
+            count: statusCounts.open,
+            filter: "WAITING_FOR_USER" as const,
+            icon: <ListChecks className="h-5 w-5" />,
+            color: "text-emerald-600",
+            bg: "bg-emerald-50 dark:bg-emerald-950/40",
+          },
+          {
+            label: "Closed",
+            count: statusCounts.closed,
+            filter: "COMPLETED" as const,
+            icon: <FileCheck2 className="h-5 w-5" />,
+            color: "text-slate-500",
+            bg: "bg-slate-100 dark:bg-slate-800/40",
+          },
+          {
+            label: "Write Off",
+            count: statusCounts.writeOff,
+            filter: "WRITE_OFF" as const,
+            icon: <Copy className="h-5 w-5" />,
+            color: "text-amber-600",
+            bg: "bg-amber-50 dark:bg-amber-950/40",
+          },
+          {
+            label: "Escalated",
+            count: statusCounts.escalated,
+            filter: "ESCALATED" as const,
+            icon: <AlertTriangle className="h-5 w-5" />,
+            color: "text-red-600",
+            bg: "bg-red-50 dark:bg-red-950/40",
+          },
+        ].map(({ label, count, filter, icon, color, bg }) => (
+          <button
+            key={label}
+            type="button"
+            onClick={() => { setStatusFilter(filter); setPage(1); }}
+            className={cn(
+              "flex items-center justify-between rounded-xl border bg-card px-4 py-3 text-left transition-all hover:shadow-md",
+              statusFilter === filter && "ring-2 ring-primary border-primary",
+            )}
+          >
+            <div>
+              <p className="text-xs text-muted-foreground font-medium mb-0.5">{label}</p>
+              <p className="text-2xl font-bold tabular-nums">{isLoading ? "—" : count}</p>
+            </div>
+            <div className={cn("rounded-lg p-2", bg, color)}>{icon}</div>
+          </button>
+        ))}
+      </div>
+
+      {/* Search / filter toolbar */}
+      <div className="mt-3 space-y-2">
+        {/* Row 1: Inline filter bar (toggled) — appears above the search row */}
+        {filtersOpen && (
+          <div className="rounded-lg border bg-muted/40 px-4 py-3">
+            <div className={cn(
+              "grid gap-4 items-end",
+              (isAdminUser || isManagerUser) ? "grid-cols-6" : "grid-cols-5"
+            )}>
+              {/* Status */}
+              <div className="space-y-1">
+                <Label className="text-xs text-muted-foreground">Status</Label>
+                <Select value={statusFilter} onValueChange={(v) => { setStatusFilter(v as any); setPage(1); }}>
+                  <SelectTrigger className="h-8 text-xs bg-background">
+                    <SelectValue placeholder="All statuses" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="ALL">All statuses</SelectItem>
+                    {TICKET_LIFECYCLE_STATUSES.map((s) => (
+                      <SelectItem key={s} value={s}>{statusSelectLabel(s)}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {/* Sort */}
+              <div className="space-y-1">
+                <Label className="text-xs text-muted-foreground">Sort by</Label>
+                <Select value={sortOrder} onValueChange={(v) => { setSortOrder(v as "newest" | "oldest"); setPage(1); }}>
+                  <SelectTrigger className="h-8 text-xs bg-background">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="newest">Latest first</SelectItem>
+                    <SelectItem value="oldest">Oldest first</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {/* Assignee */}
+              {(isAdminUser || isManagerUser) && allUsers.length > 0 && (
+                <div className="space-y-1">
+                  <Label className="text-xs text-muted-foreground">Assignee</Label>
+                  <Select value={assigneeFilter} onValueChange={(v) => { setAssigneeFilter(v); setPage(1); }}>
+                    <SelectTrigger className="h-8 text-xs bg-background">
+                      <SelectValue placeholder="All assignees" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="ALL">All assignees</SelectItem>
+                      {allUsers.map((u) => (
+                        <SelectItem key={u.id} value={String(u.id)}>{u.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+
+              {/* Priority */}
+              <div className="space-y-1">
+                <Label className="text-xs text-muted-foreground">Priority</Label>
+                <Select value={priorityFilter} onValueChange={(v) => { setPriorityFilter(v as any); setPage(1); }}>
+                  <SelectTrigger className="h-8 text-xs bg-background">
+                    <SelectValue placeholder="All priorities" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="ALL">All priorities</SelectItem>
+                    <SelectItem value="High">High</SelectItem>
+                    <SelectItem value="Medium">Medium</SelectItem>
+                    <SelectItem value="Low">Low</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {/* Source */}
+              <div className="space-y-1">
+                <Label className="text-xs text-muted-foreground">Source</Label>
+                <Select value={sourceFilter} onValueChange={(v) => { setSourceFilter(v as any); setPage(1); }}>
+                  <SelectTrigger className="h-8 text-xs bg-background">
+                    <SelectValue placeholder="All sources" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="ALL">All sources</SelectItem>
+                    <SelectItem value="MANUAL">Manual</SelectItem>
+                    <SelectItem value="AUTOMATION">System</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {/* Clear all */}
+              <div className="flex items-end">
+                {isFiltered && (
+                  <button
+                    type="button"
+                    className="text-xs text-muted-foreground hover:text-foreground underline h-8 flex items-center"
+                    onClick={() => {
+                      setStatusFilter("ALL");
+                      setAssigneeFilter("ALL");
+                      setPriorityFilter("ALL");
+                      setSourceFilter("ALL");
+                      setSortOrder("newest");
+                      setPage(1);
+                    }}
+                  >
+                    Clear all
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Row 2: Search + action buttons */}
+        <div className="flex items-center gap-2">
+          <div className="relative">
+            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
+            <Input
+              type="text"
+              placeholder="Search ticket no…"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="pl-8 pr-8 h-9 text-xs w-[220px]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                aria-label="Clear search"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="ml-auto flex items-center gap-2">
+            <Button
+              variant="outline"
+              className={cn("h-9 text-xs gap-2 relative cursor-pointer", filtersOpen && "border-primary text-primary")}
+              onClick={() => setFiltersOpen((v) => !v)}
+            >
+              <Filter className="h-3.5 w-3.5" />
+              Filters
+              {(() => {
+                const count =
+                  (statusFilter !== "ALL" ? 1 : 0) +
+                  (assigneeFilter !== "ALL" ? 1 : 0) +
+                  (priorityFilter !== "ALL" ? 1 : 0) +
+                  (sourceFilter !== "ALL" ? 1 : 0) +
+                  (sortOrder !== "newest" ? 1 : 0);
+                return count > 0 ? (
+                  <span className="absolute -top-1.5 -right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-primary text-[10px] font-semibold text-primary-foreground">
+                    {count}
+                  </span>
+                ) : null;
+              })()}
+            </Button>
+
+            <Button
+              variant="outline"
+              className="text-xs h-9 shrink-0 cursor-pointer"
+              disabled={!isFiltered || filtered.length === 0}
+              onClick={exportToCsv}
+              title={!isFiltered ? "Apply a filter first to export" : `Export ${filtered.length} rows`}
+            >
+              <Download className="mr-2 h-3.5 w-3.5" />
+              Export
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -832,7 +1353,7 @@ export default function TicketsPage() {
         <CardHeader className="flex flex-row items-center justify-between gap-3">
           <CardTitle className="text-sm font-semibold">Tickets</CardTitle>
           <div className="text-xs text-muted-foreground tabular-nums">
-            {isLoading ? "Loading…" : `${filtered.length} total`}
+            {isLoading ? "Loading…" : searchQuery.trim() ? `${filtered.length} of ${rows.length}` : `${filtered.length} total`}
           </div>
         </CardHeader>
         <CardContent>
@@ -855,14 +1376,18 @@ export default function TicketsPage() {
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
                   <TableHead className="w-[320px] text-xs font-medium text-muted-foreground">Ticket</TableHead>
-                  <TableHead className="w-[160px] text-xs font-medium text-muted-foreground">Process</TableHead>
                   <TableHead className="w-[140px] text-xs font-medium text-muted-foreground">Status</TableHead>
-                  <TableHead className="w-[200px] text-xs font-medium text-muted-foreground">Automation</TableHead>
+                  {isAdminUser && (
+                    <TableHead className="w-[200px] text-xs font-medium text-muted-foreground">Automation</TableHead>
+                  )}
                   <TableHead className="min-w-[160px] max-w-[220px] text-xs font-medium text-muted-foreground">
                     Assignees
                   </TableHead>
-                  <TableHead className="min-w-[170px] w-[170px] whitespace-nowrap text-xs font-medium text-muted-foreground">
-                    Created
+                  <TableHead className="min-w-[140px] w-[140px] text-xs font-medium text-muted-foreground">
+                    Reporter
+                  </TableHead>
+                  <TableHead className="w-[100px] text-xs font-medium text-muted-foreground">
+                    Priority
                   </TableHead>
                   <TableHead className="min-w-[170px] w-[170px] whitespace-nowrap text-xs font-medium text-muted-foreground">
                     Updated
@@ -875,7 +1400,7 @@ export default function TicketsPage() {
               <TableBody>
                 {paginated.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={8} className="text-center py-10 text-muted-foreground">
+                    <TableCell colSpan={isAdminUser ? 8 : 7} className="text-center py-10 text-muted-foreground">
                       No tickets found.
                     </TableCell>
                   </TableRow>
@@ -917,11 +1442,6 @@ export default function TicketsPage() {
                         </div>
                       </TableCell>
                       <TableCell className="py-3 align-top">
-                        <span className="inline-flex rounded-md border bg-muted/30 px-2 py-1 text-[11px] font-medium text-foreground">
-                          {t.processType}
-                        </span>
-                      </TableCell>
-                      <TableCell className="py-3 align-top">
                         {(() => {
                           const norm = normalizeLegacyTicketStatus(t.status);
                           const wo = getWriteOffClosedOutcome(t.metadata, t.status);
@@ -938,8 +1458,9 @@ export default function TicketsPage() {
                               variant={variant}
                               className={cn(
                                 "text-[11px] px-2 py-0.5",
-                                wo === "approved" &&
-                                  "border-emerald-600/80 bg-emerald-600/10 text-emerald-900 dark:text-emerald-100",
+                                wo === "approved"
+                                  ? "border-emerald-600/80 bg-emerald-600/10 text-emerald-900 dark:text-emerald-100"
+                                  : statusBadgeClassName(t.status),
                               )}
                               title={TICKET_STATUS_MEANINGS[norm]}
                             >
@@ -948,11 +1469,13 @@ export default function TicketsPage() {
                           );
                         })()}
                       </TableCell>
-                      <TableCell className="py-3 align-top">
-                        <Badge variant={automationBadgeVariant(t.automationStatus)} className="text-[11px] px-2 py-0.5">
-                          {t.automationStatus}
-                        </Badge>
-                      </TableCell>
+                      {isAdminUser && (
+                        <TableCell className="py-3 align-top">
+                          <Badge variant={automationBadgeVariant(t.automationStatus)} className="text-[11px] px-2 py-0.5">
+                            {t.automationStatus}
+                          </Badge>
+                        </TableCell>
+                      )}
                       <TableCell className="py-3 align-top max-w-[220px]">
                         {t.assignedUsers && t.assignedUsers.length > 0 ? (
                           <ul className="text-xs text-muted-foreground space-y-0.5">
@@ -966,10 +1489,30 @@ export default function TicketsPage() {
                           <span className="text-xs text-amber-700 dark:text-amber-500/90">None yet</span>
                         )}
                       </TableCell>
-                      <TableCell className="min-w-[170px] w-[170px] max-w-[170px] py-3 align-top text-xs text-muted-foreground tabular-nums whitespace-nowrap">
-                        <span className="block truncate" title={new Date(t.createdAt).toLocaleString()}>
-                          {new Date(t.createdAt).toLocaleString()}
-                        </span>
+                      <TableCell className="py-3 align-top min-w-[140px] w-[140px]">
+                        {t.createdBy ? (
+                          <span className="text-xs text-muted-foreground truncate block" title={t.createdBy.name}>
+                            {t.createdBy.name}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-muted-foreground/50">—</span>
+                        )}
+                      </TableCell>
+                      <TableCell className="py-3 align-top w-[100px]">
+                        {(() => {
+                          const p = (t.priority as string) || "Medium";
+                          const cls =
+                            p === "High"
+                              ? "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400"
+                              : p === "Low"
+                                ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400"
+                                : "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400";
+                          return (
+                            <span className={cn("inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium", cls)}>
+                              {p}
+                            </span>
+                          );
+                        })()}
                       </TableCell>
                       <TableCell className="min-w-[170px] w-[170px] max-w-[170px] py-3 align-top text-xs text-muted-foreground tabular-nums whitespace-nowrap">
                         <span className="block truncate" title={new Date(t.updatedAt).toLocaleString()}>
@@ -1012,12 +1555,28 @@ export default function TicketsPage() {
                               <Eye className="mr-2 h-3.5 w-3.5" />
                               View details
                             </DropdownMenuItem>
+                            {(() => {
+                              const myId = Number((authUser as any)?.id);
+                              const canEdit = myId && (
+                                t.createdById === myId ||
+                                t.assignedUsers?.some((u) => u.id === myId)
+                              );
+                              return canEdit ? (
+                                <DropdownMenuItem
+                                  className="text-xs cursor-pointer"
+                                  onClick={() => navigate(`/tickets/${t.id}/edit`)}
+                                >
+                                  <Pencil className="mr-2 h-3.5 w-3.5" />
+                                  Edit ticket
+                                </DropdownMenuItem>
+                              ) : null;
+                            })()}
                             <DropdownMenuItem
                               className="text-xs cursor-pointer"
                               onClick={() => openNoteDialog(t)}
                             >
                               <MessageSquare className="mr-2 h-3.5 w-3.5" />
-                              Add comment
+                              Add Note
                             </DropdownMenuItem>
                             {canUpdateStatus ? (
                               <DropdownMenuItem
@@ -1028,6 +1587,30 @@ export default function TicketsPage() {
                                 Update status
                               </DropdownMenuItem>
                             ) : null}
+                            {isAdminUser && t.createdById === Number((authUser as any)?.id) && (
+                              <DropdownMenuItem
+                                className="text-xs cursor-pointer"
+                                onClick={() => {
+                                  setPriorityTicket(t);
+                                  setPriorityChoice((t.priority as "High" | "Medium" | "Low") || "Medium");
+                                }}
+                              >
+                                <AlertTriangle className="mr-2 h-3.5 w-3.5" />
+                                Update priority
+                              </DropdownMenuItem>
+                            )}
+                            {t.createdById === Number((authUser as any)?.id) && (
+                              <>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem
+                                  className="text-xs cursor-pointer text-destructive focus:text-destructive"
+                                  onClick={() => setDeleteTicket(t)}
+                                >
+                                  <Trash2 className="mr-2 h-3.5 w-3.5" />
+                                  Delete ticket
+                                </DropdownMenuItem>
+                              </>
+                            )}
                               <DropdownMenuSeparator />
                               <DropdownMenuItem
                                 className="text-xs cursor-pointer"
