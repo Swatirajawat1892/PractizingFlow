@@ -1797,6 +1797,40 @@ async function requireAuth(req: Request, res: Response): Promise<AuthUser | null
   return user;
 }
 
+async function getTaskManagerBatchMachineUser(): Promise<AuthUser | null> {
+  const rawUserId = process.env.TASK_MANAGER_BATCH_USER_ID?.trim();
+  const userId = rawUserId ? Number(rawUserId) : NaN;
+
+  const user = Number.isFinite(userId)
+    ? await prisma.pZ_User.findUnique({
+        where: { Id: userId },
+        include: { PZ_UserRole: { include: { PZ_Role: true } } },
+      })
+    : await prisma.pZ_User.findFirst({
+        where: { Active: true, IsHide: { not: true }, OR: [{ PositionId: 3 }, { IsAdmin: true }] },
+        include: { PZ_UserRole: { include: { PZ_Role: true } } },
+        orderBy: { Id: "asc" },
+      });
+
+  if (!user || !user.Active) return null;
+  return mapUserRecord(user);
+}
+
+async function getTaskManagerBatchOpenUser(req: Request, res: Response): Promise<AuthUser | null> {
+  const sessionUser = await getAuthUser(req);
+  if (sessionUser) return sessionUser;
+
+  const machineUser = await getTaskManagerBatchMachineUser();
+  if (!machineUser) {
+    res.status(503).json({
+      message:
+        "No active admin user was found to attribute batch-created notes/tickets. Set TASK_MANAGER_BATCH_USER_ID to an active user id.",
+    });
+    return null;
+  }
+  return machineUser;
+}
+
 // Fields that are needed by all current UI consumers of `/api/charges`
 // (Dashboard stats + charts, Dashboard table, Charges list table).
 // Returning only these keeps the payload and DB work much smaller.
@@ -3092,19 +3126,50 @@ function stripInternalMediateFields(body: Record<string, unknown>): Record<strin
   return rest;
 }
 
-// Proxy: medicate availability check (avoids browser CORS issues)
-app.post("/api/medicate-availability-check", async (req, res) => {
-  const user = await requireAuth(req, res);
-  if (!user) return;
+function formatMmDdYyyy(value: unknown): string | null {
+  if (!value) return null;
+  const d = value instanceof Date ? value : new Date(String(value));
+  if (Number.isNaN(d.getTime())) return null;
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  const yyyy = String(d.getFullYear());
+  return `${mm}/${dd}/${yyyy}`;
+}
 
-  const createdById = Number(user.id);
-  if (!Number.isFinite(createdById)) {
-    return res.status(401).json({ message: "Invalid session user id" });
+function publicChargeId(id: bigint | number | string): number {
+  const n = Number(id);
+  if (!Number.isSafeInteger(n)) {
+    throw new Error(`Charge id ${String(id)} is outside safe integer range`);
   }
+  return n;
+}
 
-  const rawBody = (req.body ?? {}) as Record<string, unknown>;
+async function createChargeNoteForStartNow(
+  chargeId: number,
+  noteCategoryName: string,
+  note: string,
+  userEmail: string | null | undefined,
+) {
+  await prisma.chargeNote.create({
+    data: {
+      ChargeReportDataId: BigInt(chargeId),
+      Note: note.trim(),
+      NoteCategoryName: noteCategoryName.trim(),
+      CreatedBy: (userEmail ?? "SYSTEM").substring(0, 15),
+      CreatedDate: new Date(),
+    },
+  });
+}
+
+async function runMedicateAvailabilityProxyCore(
+  rawBody: Record<string, unknown>,
+  createdById: number,
+  opts: { waitForCompletion?: boolean } = {},
+) {
   const upstreamJson = stripInternalMediateFields(rawBody);
-
+  const endpoint = opts.waitForCompletion
+    ? "http://localhost:3012/medicate-availability-check-await-result"
+    : "http://localhost:3012/medicate-availability-check";
   const rawChargeId = rawBody.chargesReportDataId ?? rawBody.chargeId;
   const chargesReportNum =
     rawChargeId === undefined || rawChargeId === null || rawChargeId === ""
@@ -3138,14 +3203,16 @@ app.post("/api/medicate-availability-check", async (req, res) => {
       metadata: ticketMetadata,
     });
   } catch (err) {
-    console.error("System ticket create failed:", err);
-    return res.status(500).json({ message: "Failed to create system ticket", error: publicApiErrorDetail(err) });
+    throw new Error(`Failed to create system ticket: ${publicApiErrorDetail(err)}`);
   }
   const ticketId = ticketRow.Id;
 
   let upstream: Awaited<ReturnType<typeof fetch>>;
   try {
-    upstream = await fetch("http://localhost:3012/medicate-availability-check", {
+    console.log(
+      `[TaskManagerBatch] Calling medicate availability service: chargeId=${Number.isFinite(chargesReportNum) ? chargesReportNum : "n/a"} endpoint=${endpoint} waitForCompletion=${opts.waitForCompletion === true}`,
+    );
+    upstream = await fetch(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -3153,11 +3220,13 @@ app.post("/api/medicate-availability-check", async (req, res) => {
       body: JSON.stringify(upstreamJson),
     });
   } catch (err) {
-    console.error("Error proxying /api/medicate-availability-check:", err);
     const msg = err instanceof Error ? err.message : String(err);
     const failed = await TicketService.markFailed(prisma, ticketId, msg);
-    const ticket = TicketService.toPublic(failed);
-    return res.status(502).json({ message: "Failed to reach medicate availability service", ticket });
+    throw Object.assign(new Error("Failed to reach medicate availability service"), {
+      status: 502,
+      ticket: TicketService.toPublic(failed),
+      causeMessage: msg,
+    });
   }
 
   const bodyText = await upstream.text();
@@ -3179,26 +3248,376 @@ app.post("/api/medicate-availability-check", async (req, res) => {
         : bodyText.slice(0, 2000) || upstream.statusText || "Workflow start failed";
     const failed = await TicketService.markFailed(prisma, ticketId, errMsg);
     const ticket = TicketService.toPublic(failed);
-
-    if (parsed && typeof parsed === "object") {
-      return res.status(upstream.status).json({ ...(parsed as Record<string, unknown>), ticket });
-    }
-    res.status(upstream.status);
-    res.setHeader("Content-Type", "application/json");
-    return res.json({ message: errMsg, ticket });
+    throw Object.assign(new Error(errMsg), {
+      status: upstream.status,
+      ticket,
+      upstream: parsed ?? bodyText,
+    });
   }
 
   const { temporalWorkflowId, temporalRunId } = extractTemporalIdsFromMediateResponse(parsed);
+  console.log(
+    `[TaskManagerBatch] Medicate availability accepted: chargeId=${Number.isFinite(chargesReportNum) ? chargesReportNum : "n/a"} status=${upstream.status} workflowId=${temporalWorkflowId ?? "n/a"} runId=${temporalRunId ?? "n/a"}`,
+  );
   const attached = await TicketService.attachWorkflow(prisma, ticketId, temporalWorkflowId, temporalRunId);
   const ticketOut = TicketService.toPublic(attached);
 
-  if (parsed && typeof parsed === "object") {
-    return res.status(upstream.status).json({ ...(parsed as Record<string, unknown>), ticket: ticketOut });
+  return {
+    status: upstream.status,
+    parsed,
+    response:
+      parsed && typeof parsed === "object"
+        ? { ...(parsed as Record<string, unknown>), ticket: ticketOut }
+        : { raw: bodyText, ticket: ticketOut },
+  };
+}
+
+async function startNowForChargeRecord(
+  full: ChargesReportData,
+  user: AuthUser,
+  opts: { waitForCompletion?: boolean } = {},
+) {
+  const chargeId = publicChargeId(full.Id);
+  const createdById = Number(user.id);
+  if (!Number.isFinite(createdById)) {
+    throw new Error("Invalid session user id");
   }
 
-  res.status(upstream.status);
-  res.setHeader("Content-Type", "application/json");
-  return res.json({ raw: bodyText, ticket: ticketOut });
+  const medicaidBillingNumber =
+    (full.PrimaryPolicyNo ?? full.SecondaryPolicyNo ?? "").toString().trim();
+  const dateOfBirth = formatMmDdYyyy(full.DOB);
+  const dos = formatMmDdYyyy(full.DosDate);
+  const companyName = (full.InsuranceCompanyName ?? "").toString().trim();
+
+  if (!medicaidBillingNumber || !dateOfBirth || !dos || !companyName) {
+    throw new Error("Policy No, DOB, DOS, and Company Name are required to run availability check.");
+  }
+
+  const billingId = full.BillingID != null ? String(full.BillingID).trim() : "";
+  if (!billingId) {
+    throw new Error("This charge must have a Billing ID for the insurance policy step.");
+  }
+
+  console.log(
+    `[TaskManagerBatch] Starting chargeId=${chargeId} billingId=${billingId} patientId=${full.PatientId ?? "n/a"} payer=${companyName}`,
+  );
+
+  const billingCharge = {
+    BillingID: billingId,
+    PatientId: full.PatientId != null ? full.PatientId : null,
+    ChargePrimaryCompanyId: full.ChargePrimaryCompanyId ?? null,
+    PrimaryInsuranceCompanyId: full.PrimaryInsuranceCompanyId ?? null,
+    InsuranceCompanyId: full.InsuranceCompanyId ?? null,
+    PrimaryPolicyNo: full.PrimaryPolicyNo ?? null,
+    DosDate: full.DosDate ?? null,
+    FirstName: full.FirstName ?? null,
+    LastName: full.LastName ?? null,
+    DOB: full.DOB ?? null,
+    PrimaryPolicyHolderDOB: full.PrimaryPolicyHolderDOB ?? null,
+    PatientPhone: full.PatientPhone ?? null,
+  };
+
+  const availability = await runMedicateAvailabilityProxyCore(
+    {
+      chargesReportDataId: chargeId,
+      billingCharge,
+      medicateSearch: {
+        medicaidBillingNumber,
+        dateOfBirth,
+        fromDos: dos,
+        toDos: dos,
+        companyName,
+      },
+    },
+    createdById,
+    opts,
+  );
+
+  const availabilityJson = availability.response as Record<string, unknown>;
+
+  await createChargeNoteForStartNow(chargeId, "Task Timeline", "Step: Started", user.email);
+  const ticket = availabilityJson.ticket as Record<string, unknown> | undefined;
+  if (ticket?.ticketNumber) {
+    await createChargeNoteForStartNow(
+      chargeId,
+      "System Ticket",
+      `ticketNumber=${ticket.ticketNumber}\nstatus=${ticket.status ?? ""}\nautomationStatus=${ticket.automationStatus ?? ""}`,
+      user.email,
+    ).catch(() => {});
+  }
+  await createChargeNoteForStartNow(
+    chargeId,
+    "Task Timeline",
+    "Step: Availability Check (SUCCESS)",
+    user.email,
+  );
+
+  const workflowId =
+    typeof availabilityJson.workflowId === "string" ? availabilityJson.workflowId : "";
+  const temporal =
+    availabilityJson.temporal && typeof availabilityJson.temporal === "object"
+      ? (availabilityJson.temporal as Record<string, unknown>)
+      : null;
+  const workflowUrl = typeof temporal?.workflowUrl === "string" ? temporal.workflowUrl : "";
+  if (workflowId || workflowUrl) {
+    await createChargeNoteForStartNow(
+      chargeId,
+      "Temporal",
+      `workflowId=${workflowId}\nworkflowUrl=${workflowUrl}`,
+      user.email,
+    ).catch(() => {});
+  }
+
+  await prisma.chargesReportData.update({
+    where: { Id: BigInt(chargeId) },
+    data: {
+      ReviewNeeded: true,
+      ReviewComments: `Task started on ${new Date().toLocaleDateString()}`,
+    },
+  });
+
+  console.log(`[TaskManagerBatch] Completed Start Now handoff for chargeId=${chargeId}`);
+
+  return {
+    chargeId,
+    workflowId: workflowId || null,
+    workflowUrl: workflowUrl || null,
+    ticketNumber: ticket?.ticketNumber ?? null,
+  };
+}
+
+type StartNowBatchResult = {
+  chargeId: number;
+  ok: boolean;
+  workflowId?: string | null;
+  workflowUrl?: string | null;
+  ticketNumber?: unknown;
+  error?: string;
+};
+
+type StartNowBatchJob = {
+  id: string;
+  status: "running" | "completed" | "failed";
+  reasonCode: string;
+  medicaidOnly: boolean;
+  deniedOnly: boolean;
+  waitForCompletion: boolean;
+  continueOnError: boolean;
+  requestedCount: number;
+  processedCount: number;
+  succeeded: number;
+  failed: number;
+  startedAt: string;
+  finishedAt?: string;
+  error?: string;
+  results: StartNowBatchResult[];
+};
+
+const startNowBatchJobs = new Map<string, StartNowBatchJob>();
+
+async function runStartNowBatchSequentially(
+  job: StartNowBatchJob,
+  records: ChargesReportData[],
+  user: AuthUser,
+) {
+  try {
+    for (let index = 0; index < records.length; index += 1) {
+      const record = records[index];
+      const chargeId = publicChargeId(record.Id);
+      try {
+        console.log(
+          `[TaskManagerBatch] Processing ${index + 1}/${records.length}: jobId=${job.id} chargeId=${chargeId}`,
+        );
+        const started = await startNowForChargeRecord(record, user, {
+          waitForCompletion: job.waitForCompletion,
+        });
+        job.results.push({ ok: true, ...started });
+        job.succeeded += 1;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(
+          `[TaskManagerBatch] Failed ${index + 1}/${records.length}: jobId=${job.id} chargeId=${chargeId} error=${message}`,
+        );
+        job.results.push({ chargeId, ok: false, error: message });
+        job.failed += 1;
+        await createChargeNoteForStartNow(
+          chargeId,
+          "Task Timeline",
+          "Step: Availability Check (FAILED)",
+          user.email,
+        ).catch(() => {});
+        if (!job.continueOnError) break;
+      } finally {
+        job.processedCount = job.results.length;
+      }
+    }
+
+    job.status = job.failed === 0 ? "completed" : "failed";
+    job.finishedAt = new Date().toISOString();
+    console.log(
+      `[TaskManagerBatch] Finished jobId=${job.id}: requested=${job.requestedCount} processed=${job.processedCount} succeeded=${job.succeeded} failed=${job.failed}`,
+    );
+  } catch (err) {
+    job.status = "failed";
+    job.error = publicApiErrorDetail(err);
+    job.finishedAt = new Date().toISOString();
+    console.error(`[TaskManagerBatch] Batch crashed jobId=${job.id}: ${job.error}`);
+  }
+}
+
+// Proxy: medicate availability check (avoids browser CORS issues)
+app.post("/api/medicate-availability-check", async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+
+  const createdById = Number(user.id);
+  if (!Number.isFinite(createdById)) {
+    return res.status(401).json({ message: "Invalid session user id" });
+  }
+
+  try {
+    const result = await runMedicateAvailabilityProxyCore((req.body ?? {}) as Record<string, unknown>, createdById);
+    return res.status(result.status).json(result.response);
+  } catch (err) {
+    console.error("Error proxying /api/medicate-availability-check:", err);
+    const e = err as Error & { status?: number; ticket?: unknown; upstream?: unknown; causeMessage?: string };
+    const status = Number.isFinite(e.status) ? Number(e.status) : 500;
+    const body: Record<string, unknown> = {
+      message: e.message || "Failed to start medicate availability workflow",
+    };
+    if (e.ticket) body.ticket = e.ticket;
+    if (e.upstream) body.upstream = e.upstream;
+    if (e.causeMessage) body.error = e.causeMessage;
+    return res.status(status).json(body);
+  }
+});
+
+app.post("/api/task-manager/start-now-batch", async (req, res) => {
+  const user = await getTaskManagerBatchOpenUser(req, res);
+  if (!user) return;
+
+  const reasonCode =
+    typeof req.body?.reasonCode === "string" && req.body.reasonCode.trim()
+      ? req.body.reasonCode.trim().toUpperCase()
+      : "PR27";
+  const medicaidOnly = req.body?.medicaidOnly !== false;
+  const deniedOnly = req.body?.deniedOnly !== false;
+  const continueOnError = req.body?.continueOnError !== false;
+  const waitForCompletion = req.body?.waitForCompletion !== false;
+  const limitRaw = req.body?.limit;
+  const limitNum = Math.floor(Number(limitRaw));
+  const limit =
+    limitRaw !== undefined && limitRaw !== null && String(limitRaw).trim() !== "" && Number.isFinite(limitNum)
+      ? Math.min(100, Math.max(1, limitNum))
+      : 100;
+  const dryRun = req.body?.dryRun === true;
+  const background = req.body?.background !== false;
+
+  const where: Prisma.ChargesReportDataWhereInput = {
+    Deleted: "NO",
+    ReasonCode1: reasonCode,
+    ...(medicaidOnly ? { IsMedicaidCharge: true } : {}),
+    ...(deniedOnly ? { Denial: "Yes" } : {}),
+  };
+
+  try {
+    const records = await prisma.chargesReportData.findMany({
+      where,
+      orderBy: { Id: "desc" },
+      take: limit,
+    });
+
+    console.log(
+      `[TaskManagerBatch] Request received: reasonCode=${reasonCode} medicaidOnly=${medicaidOnly} deniedOnly=${deniedOnly} dryRun=${dryRun} background=${background} waitForCompletion=${waitForCompletion} count=${records.length}`,
+    );
+
+    if (dryRun) {
+      console.log(
+        `[TaskManagerBatch] Dry run only. No Temporal or Playwright workflows were started. chargeIds=${records
+          .map((r) => publicChargeId(r.Id))
+          .join(",")}`,
+      );
+      return res.json({
+        ok: true,
+        dryRun: true,
+        reasonCode,
+        medicaidOnly,
+        deniedOnly,
+        background,
+        waitForCompletion,
+        message: "Dry run only. No Temporal or Playwright workflows were started.",
+        count: records.length,
+        chargeIds: records.map((r) => publicChargeId(r.Id)),
+      });
+    }
+
+    const job: StartNowBatchJob = {
+      id: `start-now-batch-${crypto.randomUUID()}`,
+      status: "running",
+      reasonCode,
+      medicaidOnly,
+      deniedOnly,
+      waitForCompletion,
+      continueOnError,
+      requestedCount: records.length,
+      processedCount: 0,
+      succeeded: 0,
+      failed: 0,
+      startedAt: new Date().toISOString(),
+      results: [],
+    };
+    startNowBatchJobs.set(job.id, job);
+
+    if (background) {
+      console.log(
+        `[TaskManagerBatch] Background job started: jobId=${job.id} requested=${records.length}`,
+      );
+      void runStartNowBatchSequentially(job, records, user);
+      return res.status(202).json({
+        ok: true,
+        background: true,
+        jobId: job.id,
+        statusUrl: `/api/task-manager/start-now-batch/${job.id}`,
+        reasonCode,
+        medicaidOnly,
+        deniedOnly,
+        waitForCompletion,
+        requestedCount: records.length,
+        message: "Batch started. Records will run sequentially in the background.",
+      });
+    }
+
+    await runStartNowBatchSequentially(job, records, user);
+
+    return res.json({
+      ok: job.failed === 0,
+      background: false,
+      jobId: job.id,
+      reasonCode,
+      medicaidOnly,
+      deniedOnly,
+      waitForCompletion,
+      requestedCount: records.length,
+      processedCount: job.processedCount,
+      succeeded: job.succeeded,
+      failed: job.failed,
+      results: job.results,
+    });
+  } catch (err) {
+    console.error("POST /api/task-manager/start-now-batch:", err);
+    return res.status(500).json({
+      message: "Failed to run Start Now batch",
+      error: publicApiErrorDetail(err),
+    });
+  }
+});
+
+app.get("/api/task-manager/start-now-batch/:jobId", (req, res) => {
+  const job = startNowBatchJobs.get(req.params.jobId);
+  if (!job) {
+    return res.status(404).json({ message: "Batch job not found. Jobs are kept in memory until the server restarts." });
+  }
+  return res.json({ ok: job.status === "completed", ...job });
 });
 
 // --- System Tickets ---
@@ -8899,5 +9318,3 @@ app.use(healthRouter);
     },
   );
 })();
-
-

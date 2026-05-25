@@ -1,0 +1,25 @@
+- generic [ref=e2]:
+  - region "Notifications (F8)":
+    - list
+  - generic [ref=e4]:
+    - generic [ref=e5]:
+      - img [ref=e7]
+      - generic [ref=e9]: DenialFlow
+    - generic [ref=e10]:
+      - generic [ref=e11]:
+        - generic [ref=e12]: Sign In
+        - generic [ref=e13]: Enter your credentials to access your account
+      - generic [ref=e15]:
+        - generic [ref=e16]:
+          - text: Username or Email
+          - textbox "Username or Email" [ref=e17]:
+            - /placeholder: Enter your username or email
+        - generic [ref=e18]:
+          - text: Password
+          - generic [ref=e19]:
+            - textbox "Password" [ref=e20]:
+              - /placeholder: Enter your password
+            - button [ref=e21] [cursor=pointer]:
+              - img
+        - button "Forgot password?" [ref=e23] [cursor=pointer]
+        - button "Sign In" [ref=e24] [cursor=pointer]
