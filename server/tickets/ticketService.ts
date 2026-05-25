@@ -1,7 +1,9 @@
 import { Prisma, type PrismaClient, type SystemTicket } from "@prisma/client";
 import {
   SYSTEM_TICKET_PROCESS_DENIAL_MANAGEMENT,
+  SYSTEM_TICKET_PROCESS_OHID_BILLING_REPORT,
   SYSTEM_TICKET_SOURCE,
+  SYSTEM_TICKET_SOURCE_BILLING_SUMMARY,
   SYSTEM_TICKET_TYPE,
   type SystemTicketEventType,
   type SystemTicketPublic,
@@ -125,15 +127,720 @@ async function queryUserIdsByPosition(
   return rows.map((r) => Number(r.Id)).filter((n) => Number.isFinite(n) && n > 0);
 }
 
-/** Comma-separated `PZ_User.PositionId` values for denial OHID manager handoff. Default `5`. */
-function denialManagerPositionIdsFromEnv(): number[] {
+/** OHID automation summary tickets are assigned only to users with these `PZ_User.PositionId` values (billing = 4). */
+const OHID_SUMMARY_TICKET_POSITION_IDS: Readonly<number[]> = [4];
+
+/** Substrings match Temporal activity type names (any casing). Order = specificity first. Shown to billing readers. */
+const OHID_ACTIVITY_LABEL_ENTRIES: ReadonlyArray<readonly [string, string]> = [
+  ["ohidAddPatientStickyNote", "add a billing chart note"],
+  ["ohidAddInsurancePolicy", "add insurance information to the chart"],
+  ["ohidAddNonEncounterTask", "create an internal billing task"],
+  ["ohidFetchLookupData", "look up billing categories in the system"],
+  ["ohidFetchBillingAuth", "connect to the billing system"],
+  ["ohidParseEligibility", "confirm eligibility details from the Ohio Medicaid screen"],
+  ["ohidPlaywrightEligibility", "check Ohio Medicaid eligibility online"],
+  ["runOhidLogin", "sign in to Ohio Medicaid (legacy step)"],
+  ["ohidPlaywrightLogin", "sign in to Ohio Medicaid"],
+];
+
+export function friendlyOhidActivityLabel(activityType: string | null | undefined): string {
+  const raw = String(activityType ?? "").trim();
+  if (!raw) return "a system step";
+  const norm = raw.toLowerCase();
+  for (const [needle, label] of OHID_ACTIVITY_LABEL_ENTRIES) {
+    if (norm.includes(needle.toLowerCase())) return label;
+  }
+  /** Strip technical suffixes; last resort for unknown activity types. */
+  return raw.replace(/(?:Playwright|Temporal|Activity)/gi, "").replace(/[_-]+/g, " ").trim() || "a system step";
+}
+
+function normalizeAutomationStepStatus(status: string): string {
+  const u = status.toUpperCase();
+  if (u === "COMPLETED") return "COMPLETED";
+  if (u === "FAILED" || u === "TIMED_OUT" || u === "CANCELED") return u === "FAILED" ? "FAILED" : u;
+  if (u === "STARTED") return "STARTED";
+  if (u === "SCHEDULED") return "SCHEDULED";
+  return status || "UNKNOWN";
+}
+
+function humanizeWorkflowCloseEvent(closeEventType: string | null | undefined): string {
+  const t = String(closeEventType ?? "").trim();
+  if (t === "WORKFLOW_EXECUTION_COMPLETED") return "completed";
+  if (t === "WORKFLOW_EXECUTION_FAILED") return "stopped because of an error";
+  if (t === "WORKFLOW_EXECUTION_TIMED_OUT") return "timed out";
+  if (t === "WORKFLOW_EXECUTION_CANCELED" || t === "WORKFLOW_EXECUTION_TERMINATED") return "was cancelled before finishing";
+  if (!t) return "finished (outcome not recorded)";
+  return `ended (${t.replace(/^WORKFLOW_EXECUTION_/i, "").replace(/_/g, " ").toLowerCase()})`;
+}
+
+function formatStepListForSummary(labels: string[]): string {
+  const uniq = Array.from(new Set(labels.map((s) => s.trim()).filter(Boolean)));
+  if (uniq.length === 0) return "";
+  if (uniq.length === 1) return uniq[0]!;
+  if (uniq.length === 2) return `${uniq[0]} and ${uniq[1]}`;
+  return `${uniq.slice(0, -1).join(", ")}, and ${uniq[uniq.length - 1]}`;
+}
+
+function isRecord(x: unknown): x is Record<string, unknown> {
+  return x !== null && typeof x === "object" && !Array.isArray(x);
+}
+
+function truncWords(s: string, maxChars: number): string {
+  const t = s.replace(/\s+/g, " ").trim();
+  if (t.length <= maxChars) return t;
+  return `${t.slice(0, Math.max(0, maxChars - 1)).trim()}…`;
+}
+
+/** Strip common leading symbols from upstream eligibility messages. */
+function stripLeadingUiSymbols(s: string): string {
+  let t = s.replace(/^\s+/, "").trim();
+  for (const sym of ["❌", "✅"]) {
+    if (t.startsWith(sym)) t = t.slice(sym.length).trim();
+  }
+  return t;
+}
+
+/** Turn worker skip/error reasons into language suitable for billing staff (no APIs, product codes, or workflow jargon). */
+function humanizeOhidSkipReason(reason: string): string {
+  const r = reason.replace(/\s+/g, " ").trim();
+  const exact: Record<string, string> = {
+    "PatientStickyNote/Add API call removed from workflow — no billing sticky note is posted.":
+      "A short billing note was not added to the chart (this optional step is turned off).",
+    "PatientStickyNote posting was removed from the OHID workflow.":
+      "A short billing note was not added to the chart (this optional step is turned off).",
+    "PatientStickyNote/Add disabled — workflow no longer generates or posts billing sticky notes.":
+      "A short billing note was not added to the chart (this optional step is turned off).",
+    "PatientStickyNote integration disabled.":
+      "A short billing note was not added to the chart (this optional step is turned off).",
+  };
+  if (r in exact) return exact[r]!;
+
+  let out = r;
+  out = out.replace(/^Skipped:\s*/i, "");
+  if (/PatientStickyNote/i.test(out) && /removed|disabled|no .*posted/i.test(out)) {
+    return "A short billing note was not added to the chart (this optional step is turned off).";
+  }
+  if (/second eligibility search completed.*InsurancePolicy.*LookupData.*NonEncounterTask/i.test(out)) {
+    return "The follow-up path used insurance and billing steps instead of the usual billing lookup task (because an extra eligibility check had already been run).";
+  }
+  if (
+    /Company match not evaluated/i.test(out) ||
+    /provide medicateSearch\.companyName/i.test(out)
+  ) {
+    return "No managed-care name was provided for comparison, so some billing steps were not run.";
+  }
+  if (/Company name did not match/i.test(out) && /BillingAuth.*not called/i.test(out)) {
+    return "The managed-care name on the screen did not match what was requested, so some billing steps were not run.";
+  }
+
+  out = out
+    .replace(/\bLookupData\b/gi, "billing lookup")
+    .replace(/\bNonEncounterTask\b/gi, "billing task")
+    .replace(/\bInsurancePolicy\b/gi, "insurance update")
+    .replace(/\bPatientStickyNote\b/gi, "chart note")
+    .replace(/\bBillingAuth\b/gi, "billing sign-in")
+    .replace(/\bATC\b/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return truncWords(out, 480);
+}
+
+/** Map HTTP-style errors to plain language; avoid exposing status codes to readers. */
+function humanizeHttpOrSystemError(raw: string): string {
+  const s = raw.replace(/\s+/g, " ").trim();
+  const http = s.match(/\bHTTP\s+(\d{3})\b/i);
+  if (http) {
+    const code = http[1];
+    if (code === "401" || code === "403") return "access was denied — use the linked ticket if you need follow-up.";
+    if (code === "404") return "the item was not found in the billing system.";
+    if (code === "500" || code === "502" || code === "503")
+      return "the billing system reported an error when saving — use the linked ticket if you need follow-up.";
+    return "the system returned an error — see the linked ticket for more detail.";
+  }
+  return truncWords(s, 380);
+}
+
+/** Plain-text bullet line from workflow payload fields (no secrets; non-technical wording). */
+function summarizeServiceOutcome(label: string, v: unknown): string | null {
+  if (v == null) return null;
+  if (!isRecord(v)) return `${label}: Not available.`;
+
+  if (label.includes("Billing categories and priorities")) {
+    const tc = v.taskCategories;
+    const pr = v.priorities;
+    const tcBad = isRecord(tc) && tc.ok === false;
+    const prBad = isRecord(pr) && pr.ok === false;
+    if (tcBad || prBad) {
+      const e1 = isRecord(tc) && typeof tc.error === "string" ? tc.error.trim() : "";
+      const e2 = isRecord(pr) && typeof pr.error === "string" ? pr.error.trim() : "";
+      const err = e1 || e2 || "unknown error";
+      return `${label}: Could not load — ${humanizeHttpOrSystemError(err)}`;
+    }
+    if ((isRecord(tc) && tc.ok === true) || (isRecord(pr) && pr.ok === true)) {
+      return `${label}: Loaded successfully.`;
+    }
+    return `${label}: Partial result — see the parent ticket if needed.`;
+  }
+
+  if (v.skipped === true) {
+    const reason = typeof v.reason === "string" && v.reason.trim() ? v.reason.trim() : "not needed on this path.";
+    return `${label}: Not run — ${humanizeOhidSkipReason(reason)}`;
+  }
+  if (v.ok === true) {
+    if (label.includes("Billing sign-in")) return `${label}: Connected successfully.`;
+    if (label.includes("Insurance update")) {
+      return `${label}: Saved successfully.`;
+    }
+    if (label.includes("Billing note on the chart")) {
+      const src = typeof v.noteSource === "string" ? ` (${v.noteSource} wording)` : "";
+      const note = typeof v.note === "string" && v.note.trim() ? truncWords(v.note.trim(), 500) : "";
+      return `${label}: Added.${src}${note ? ` Preview: ${note}` : ""}`;
+    }
+    if (label.includes("Internal billing task")) return `${label}: Completed.`;
+    return `${label}: Completed.`;
+  }
+  if (v.ok === false) {
+    const err =
+      typeof v.error === "string" && v.error.trim()
+        ? v.error.trim()
+        : typeof v.step === "string"
+          ? `stopped at ${v.step}`
+          : "unknown error";
+    return `${label}: Did not complete — ${humanizeHttpOrSystemError(err)}`;
+  }
+  return null;
+}
+
+function patientDetailBulletLines(recipient: Record<string, unknown> | null): string[] {
+  if (!recipient) return [];
+  const parts: string[] = [];
+  const fn = recipient.firstNameMi ?? recipient.firstName;
+  const ln = recipient.lastName;
+  const dob = recipient.dateOfBirth ?? recipient.DateOfBirth;
+  const mb = recipient.medicaidBillingNumber ?? recipient.medicaidId;
+  const name =
+    [typeof fn === "string" ? fn : "", typeof ln === "string" ? ln : ""].filter(Boolean).join(" ").trim();
+  if (name) parts.push(`Name shown: ${name}`);
+  if (typeof dob === "string" && dob.trim()) parts.push(`Date of birth on file: ${dob.trim()}`);
+  if (typeof mb === "string" && mb.trim()) parts.push(`Medicaid ID on the screen: ${mb.trim()}`);
+  if (parts.length === 0) return [];
+  return parts.map((p) => `• ${p}`);
+}
+
+function managedCareComparisonBulletLines(em: Record<string, unknown> | null): string[] {
+  if (!em) return [];
+  const lines: string[] = [];
+  const inc = em.inputCompanyName;
+  const ui = em.uiCompanyName ?? em.planName;
+  const match = em.match;
+  const msg = em.message ?? em.Message;
+  if (typeof inc === "string" && inc.trim()) lines.push(`Name you asked us to compare: “${inc.trim()}”`);
+  if (typeof ui === "string" && ui.trim()) lines.push(`Plan name shown on the eligibility screen: “${ui.trim()}”`);
+  if (typeof match === "boolean")
+    lines.push(
+      match
+        ? "Does it match what you entered? Yes — the names align."
+        : "Does it match what you entered? No — they do not align.",
+    );
+  if (typeof msg === "string" && msg.trim()) {
+    const detail = truncWords(stripLeadingUiSymbols(msg.trim()), 600);
+    lines.push(`Additional detail: ${detail}`);
+  }
+  if (lines.length === 0) return [];
+  return lines.map((l) => `• ${l}`);
+}
+
+function benefitPlanBriefBulletLines(rows: unknown[] | null | undefined): string[] {
+  if (!rows?.length) return [];
+  const brief = rows
+    .slice(0, 8)
+    .map((p) => {
+      if (!isRecord(p)) return null;
+      const nm = p.benefitAssignmentPlan ?? p.planName ?? p.name;
+      const ef = p.effectiveDate ?? p.effective;
+      const en = p.endDate ?? p.end;
+      if (typeof nm !== "string") return null;
+      const bits: string[] = [nm.trim()];
+      if (typeof ef === "string" && ef.trim()) bits.push(`effective ${ef.trim()}`);
+      if (typeof en === "string" && en.trim()) bits.push(`through ${en.trim()}`);
+      return bits.length > 1 ? `${bits[0]} (${bits.slice(1).join(", ")})` : bits[0]!;
+    })
+    .filter((x): x is string => typeof x === "string" && x.length > 0);
+  return brief.map((b) => `• ${b}`);
+}
+
+function managedCarePlanTableBulletLines(rows: unknown[] | null | undefined): string[] {
+  if (!rows?.length) return [];
+  const brief = rows
+    .slice(0, 12)
+    .map((row) => {
+      if (!isRecord(row)) return null;
+      const planName = row.planName;
+      const payerId = row.payerId;
+      const desc = row.planDescription;
+      const ef = row.effectiveDate ?? row.effective;
+      const en = row.endDate ?? row.end;
+      const benefits = row.managedCareBenefits;
+      if (typeof planName !== "string" && typeof payerId !== "string") return null;
+      const bits: string[] = [];
+      if (typeof planName === "string" && planName.trim()) bits.push(planName.trim());
+      if (typeof payerId === "string" && payerId.trim()) bits.push(`Payer ${payerId.trim()}`);
+      if (typeof desc === "string" && desc.trim()) bits.push(desc.trim());
+      if (typeof ef === "string" && ef.trim()) bits.push(`effective ${ef.trim()}`);
+      if (typeof en === "string" && en.trim()) bits.push(`through ${en.trim()}`);
+      if (typeof benefits === "string" && benefits.trim()) bits.push(`Benefits: ${truncWords(benefits.trim(), 120)}`);
+      return bits.length > 0 ? bits.join(" — ") : null;
+    })
+    .filter((x): x is string => typeof x === "string" && x.length > 0);
+  return brief.map((b) => `• ${b}`);
+}
+
+/**
+ * Rich billing-facing narrative from decoded Temporal workflow input + completion payload (OHID workflow).
+ * When prior-month DOS research runs, the billing narrative uses **1st** and **2nd** headings with scraped tables for each pass.
+ * For a single search, copy uses the first vs latest screen layout without those dual headings.
+ */
+export function buildOhidWorkflowDetailedNarrative(workflowStartInput: unknown | null, workflowResult: unknown | null): string {
+  const sections: string[] = [];
+
+  const appendPatientRowFromRecipient = (recipient: Record<string, unknown> | null, heading: string): void => {
+    const lines = patientDetailBulletLines(recipient);
+    if (lines.length > 0) sections.push(`${heading}\n${lines.join("\n")}`);
+  };
+
+  const appendManagedCareSection = (em: Record<string, unknown> | null, heading: string): void => {
+    const lines = managedCareComparisonBulletLines(em);
+    if (lines.length > 0) sections.push(`${heading}\n${lines.join("\n")}`);
+  };
+
+  const appendBenefitPlanBriefs = (
+    heading: string,
+    rows: unknown[] | null | undefined,
+  ): void => {
+    const brief = benefitPlanBriefBulletLines(rows);
+    if (brief.length > 0) sections.push(`${heading}\n${brief.join("\n")}`);
+  };
+
+  const ms =
+    workflowStartInput != null && isRecord(workflowStartInput) && isRecord(workflowStartInput.medicateSearch)
+      ? (workflowStartInput.medicateSearch as Record<string, unknown>)
+      : null;
+  if (ms) {
+    const lines: string[] = [];
+    const mid = ms.medicaidBillingNumber;
+    const dob = ms.dateOfBirth;
+    const fromDos = ms.fromDos;
+    const toDos = ms.toDos;
+    const company = ms.companyName;
+    if (typeof mid === "string" && mid.trim()) lines.push(`Medicaid member ID used: ${mid.trim()}`);
+    if (typeof dob === "string" && dob.trim()) lines.push(`Date of birth entered: ${dob.trim()}`);
+    if (typeof fromDos === "string" && fromDos.trim() && typeof toDos === "string" && toDos.trim()) {
+      lines.push(`Service date range checked: ${fromDos.trim()} through ${toDos.trim()}`);
+    }
+    if (typeof company === "string" && company.trim()) {
+      lines.push(`Managed-care plan name to compare: “${company.trim()}”`);
+    }
+    if (lines.length > 0) sections.push(`What we looked up\n${lines.map((l) => `• ${l}`).join("\n")}`);
+  }
+
+  const r = workflowResult != null && isRecord(workflowResult) ? workflowResult : null;
+  if (!r) {
+    return sections.length > 0 ? sections.join("\n\n") : "";
+  }
+
+  const magiFirst =
+    r.magiFirstSearch != null && isRecord(r.magiFirstSearch) ? (r.magiFirstSearch as Record<string, unknown>) : null;
+  const firstSnap =
+    magiFirst != null &&
+    magiFirst.firstSearchSnapshot != null &&
+    isRecord(magiFirst.firstSearchSnapshot)
+      ? (magiFirst.firstSearchSnapshot as Record<string, unknown>)
+      : null;
+  const useFirstScreenshot = Boolean(firstSnap);
+
+  const dualSearch =
+    magiFirst != null &&
+    "researchRan" in magiFirst &&
+    magiFirst.researchRan === true &&
+    firstSnap != null;
+
+  if (dualSearch) {
+    const fs = firstSnap as Record<string, unknown>;
+    const se =
+      r.searchEligibility != null && isRecord(r.searchEligibility)
+        ? (r.searchEligibility as Record<string, unknown>)
+        : null;
+
+    const pushEligibilityRound = (
+      label: string,
+      rec: Record<string, unknown> | null,
+      cm: Record<string, unknown> | null,
+      benefits: unknown[] | undefined,
+      managed: unknown[] | undefined,
+      scrapeWarnings: unknown[] | undefined,
+    ): void => {
+      const chunks: string[] = [label];
+      const p = patientDetailBulletLines(rec);
+      if (p.length) chunks.push(`Member on screen\n${p.join("\n")}`);
+      const mcc = managedCareComparisonBulletLines(cm);
+      if (mcc.length) chunks.push(`Managed-care plan comparison\n${mcc.join("\n")}`);
+      const bp = benefitPlanBriefBulletLines(benefits);
+      if (bp.length) chunks.push(`Benefit / Assignment plan lines\n${bp.join("\n")}`);
+      const mp = managedCarePlanTableBulletLines(managed);
+      if (mp.length) chunks.push(`Managed care plans\n${mp.join("\n")}`);
+      if (scrapeWarnings?.length) {
+        const wl = scrapeWarnings.map((w) => `• ${truncWords(String(w), 220)}`);
+        chunks.push(`Scrape notes\n${wl.join("\n")}`);
+      }
+      sections.push(chunks.join("\n\n"));
+    };
+
+    const rec1 =
+      fs.recipientInformation != null && isRecord(fs.recipientInformation)
+        ? (fs.recipientInformation as Record<string, unknown>)
+        : null;
+    const cm1 =
+      fs.companyMatch != null && isRecord(fs.companyMatch) ? (fs.companyMatch as Record<string, unknown>) : null;
+    const ben1 = Array.isArray(fs.benefitAssignmentPlans) ? fs.benefitAssignmentPlans : [];
+    const man1 = Array.isArray(fs.managedCarePlans) ? fs.managedCarePlans : [];
+    const warn1 = Array.isArray(fs.extractionWarnings) ? fs.extractionWarnings : undefined;
+
+    pushEligibilityRound("1st", rec1, cm1, ben1, man1, warn1);
+
+    const linesWhy: string[] = [];
+    const nChecked =
+      typeof magiFirst.benefitAssignmentPlansChecked === "number" &&
+      Number.isFinite(magiFirst.benefitAssignmentPlansChecked)
+        ? magiFirst.benefitAssignmentPlansChecked
+        : null;
+    if (typeof magiFirst.hadMagiMentalHealthUnderBenefitAssignment === "boolean") {
+      linesWhy.push(
+        magiFirst.hadMagiMentalHealthUnderBenefitAssignment
+          ? `On the first eligibility screen, the specialized mental-health plan line we check for was present (plan lines reviewed: ${nChecked ?? "several"}).`
+          : `On the first eligibility screen, the specialized mental-health plan line we check for was not present (plan lines reviewed: ${nChecked ?? "several"}).`,
+      );
+    }
+    const companyMatchedFirst =
+      cm1 != null && typeof cm1.match === "boolean" ? (cm1.match as boolean) : null;
+    const hadStrictRow = magiFirst.hadMagiMentalHealthUnderBenefitAssignment === true;
+    const reasons: string[] = [];
+    if (companyMatchedFirst === false) {
+      reasons.push("the managed-care name did not match on the first screen");
+    }
+    if (!hadStrictRow && typeof magiFirst.hadMagiMentalHealthUnderBenefitAssignment === "boolean") {
+      reasons.push("that specialized mental-health plan line was missing from the first plan list");
+    }
+    linesWhy.push(
+      reasons.length > 0
+        ? `Because ${reasons.join(" and ")}, eligibility was checked a second time using the previous month for the service dates (same steps, earlier dates).`
+        : "Eligibility was checked a second time using the previous month for the service dates. If that seems inconsistent with the sections above, open the linked denial ticket for screenshots.",
+    );
+    sections.push(`Why a second pass ran\n${linesWhy.map((l) => `• ${l}`).join("\n")}`);
+
+    const rec2 =
+      se?.recipientInformation != null && isRecord(se.recipientInformation)
+        ? (se.recipientInformation as Record<string, unknown>)
+        : r.recipientInformation != null && isRecord(r.recipientInformation)
+          ? (r.recipientInformation as Record<string, unknown>)
+          : null;
+    const cm2 =
+      se?.companyMatch != null && isRecord(se.companyMatch)
+        ? (se.companyMatch as Record<string, unknown>)
+        : r.eligibilityCompanyMatch != null && isRecord(r.eligibilityCompanyMatch)
+          ? (r.eligibilityCompanyMatch as Record<string, unknown>)
+          : null;
+    const ben2 = se && Array.isArray(se.benefitAssignmentPlans) ? se.benefitAssignmentPlans : [];
+    const man2 = se && Array.isArray(se.managedCarePlans) ? se.managedCarePlans : [];
+    const warn2 = se && Array.isArray(se.extractionWarnings) ? se.extractionWarnings : undefined;
+
+    pushEligibilityRound("2nd", rec2, cm2, ben2, man2, warn2);
+
+    const magiDual =
+      r.magiMentalHealthCheck != null && isRecord(r.magiMentalHealthCheck)
+        ? (r.magiMentalHealthCheck as Record<string, unknown>)
+        : null;
+    if (magiDual) {
+      const lines: string[] = [];
+      if ("found" in magiDual && typeof magiDual.found === "boolean") {
+        lines.push(
+          magiDual.found
+            ? "The specialized mental-health managed-care line was found on the latest (second) eligibility review."
+            : "The specialized mental-health managed-care line was not found on the latest (second) eligibility review.",
+        );
+      }
+      const msg = magiDual.message;
+      if (typeof msg === "string" && msg.trim()) lines.push(truncWords(msg.trim(), 500));
+      if (lines.length > 0) {
+        sections.push(`Mental-health managed-care line (after 2nd search)\n${lines.map((l) => `• ${l}`).join("\n")}`);
+      }
+    }
+
+    const downstreamLinesDual: string[] = [];
+    const bAuthD = summarizeServiceOutcome("Billing sign-in", r.billingAuth);
+    if (bAuthD) downstreamLinesDual.push(`• ${bAuthD}`);
+    const lkD = summarizeServiceOutcome("Billing categories and priorities", r.lookupData);
+    if (lkD) downstreamLinesDual.push(`• ${lkD}`);
+    const netD = summarizeServiceOutcome("Internal billing task", r.nonEncounterTaskAdd);
+    if (netD) downstreamLinesDual.push(`• ${netD}`);
+    const insD = summarizeServiceOutcome("Insurance update in the chart", r.insurancePolicy);
+    if (insD) downstreamLinesDual.push(`• ${insD}`);
+    const stickyD = summarizeServiceOutcome("Billing note on the chart", r.stickyNote);
+    if (stickyD) downstreamLinesDual.push(`• ${stickyD}`);
+    if (downstreamLinesDual.length > 0) {
+      sections.push(`What happened next in billing\n${downstreamLinesDual.join("\n")}`);
+    }
+
+    return sections.filter(Boolean).join("\n\n");
+  }
+
+  const recipientFromFirst =
+    useFirstScreenshot && firstSnap!.recipientInformation != null && isRecord(firstSnap!.recipientInformation)
+      ? (firstSnap!.recipientInformation as Record<string, unknown>)
+      : null;
+  const recipientFallback =
+    r.recipientInformation != null && isRecord(r.recipientInformation)
+      ? (r.recipientInformation as Record<string, unknown>)
+      : null;
+  appendPatientRowFromRecipient(
+    recipientFromFirst ?? recipientFallback,
+    useFirstScreenshot ? "Member on the first eligibility screen" : "Member on the eligibility screen",
+  );
+
+  const cmFromFirst =
+    useFirstScreenshot &&
+    firstSnap!.companyMatch != null &&
+    isRecord(firstSnap!.companyMatch)
+      ? (firstSnap!.companyMatch as Record<string, unknown>)
+      : null;
+  const cmFallback =
+    r.eligibilityCompanyMatch != null && isRecord(r.eligibilityCompanyMatch)
+      ? (r.eligibilityCompanyMatch as Record<string, unknown>)
+      : null;
+  appendManagedCareSection(
+    cmFromFirst ?? cmFallback,
+    useFirstScreenshot ? "Managed-care plan comparison (first screen)" : "Managed-care plan comparison",
+  );
+
+  /** Parser-only check uses the **final** scrape when company match is false — omit here if we anchored copy on the first screen. */
+  const magi =
+    r.magiMentalHealthCheck != null && isRecord(r.magiMentalHealthCheck)
+      ? (r.magiMentalHealthCheck as Record<string, unknown>)
+      : null;
+  if (!useFirstScreenshot && magi) {
+    const lines: string[] = [];
+    if ("found" in magi && typeof magi.found === "boolean") {
+      lines.push(
+        magi.found
+          ? "The specialized mental-health managed-care line was found on the latest eligibility review."
+          : "The specialized mental-health managed-care line was not found on the latest eligibility review.",
+      );
+    }
+    const msg = magi.message;
+    if (typeof msg === "string" && msg.trim()) lines.push(truncWords(msg.trim(), 500));
+    if (lines.length > 0) sections.push(`Mental-health managed-care line (latest screen)\n${lines.map((l) => `• ${l}`).join("\n")}`);
+  }
+
+  if (magiFirst && useFirstScreenshot) {
+    const lines: string[] = [];
+    const nChecked =
+      typeof magiFirst.benefitAssignmentPlansChecked === "number" &&
+      Number.isFinite(magiFirst.benefitAssignmentPlansChecked)
+        ? magiFirst.benefitAssignmentPlansChecked
+        : null;
+    if (typeof magiFirst.hadMagiMentalHealthUnderBenefitAssignment === "boolean") {
+      lines.push(
+        magiFirst.hadMagiMentalHealthUnderBenefitAssignment
+          ? `On the first eligibility screen, the specialized mental-health plan line we check for was present (plan lines reviewed: ${nChecked ?? "several"}).`
+          : `On the first eligibility screen, the specialized mental-health plan line we check for was not present (plan lines reviewed: ${nChecked ?? "several"}).`,
+      );
+    }
+    if (magiFirst.researchRan === true) {
+      const cm0 = cmFromFirst ?? cmFallback;
+      const companyMatchedFirst =
+        cm0 != null && typeof cm0.match === "boolean" ? (cm0.match as boolean) : null;
+      const hadStrictRow = magiFirst.hadMagiMentalHealthUnderBenefitAssignment === true;
+      const reasons: string[] = [];
+      if (companyMatchedFirst === false) {
+        reasons.push("the managed-care name did not match on the first screen");
+      }
+      if (!hadStrictRow && typeof magiFirst.hadMagiMentalHealthUnderBenefitAssignment === "boolean") {
+        reasons.push("that specialized mental-health plan line was missing from the first plan list");
+      }
+      lines.push(
+        reasons.length > 0
+          ? `Because ${reasons.join(" and ")}, eligibility was checked a second time using the previous month for the service dates (same steps, earlier dates).`
+          : "Eligibility was checked a second time using the previous month for the service dates. If that seems inconsistent with the lines above, open the linked denial ticket for screenshots.",
+      );
+      lines.push(
+        "Everything above (plan lines and managed-care comparison) refers to the first eligibility screen only — not that second check.",
+      );
+    }
+    if (lines.length > 0) {
+      sections.push(`First screen summary and follow-up review\n${lines.map((l) => `• ${l}`).join("\n")}`);
+    }
+  } else if (magiFirst) {
+    const lines: string[] = [];
+    if (magiFirst.researchRan === true) {
+      lines.push("A second eligibility check using earlier service dates was run.");
+      if (typeof magiFirst.hadMagiMentalHealthUnderBenefitAssignment === "boolean") {
+        lines.push(
+          magiFirst.hadMagiMentalHealthUnderBenefitAssignment
+            ? "On the first screen, the specialized mental-health plan line we look for was present."
+            : "On the first screen, the specialized mental-health plan line we look for was not present.",
+        );
+      }
+    } else {
+      lines.push("No extra eligibility pass with earlier dates was needed.");
+    }
+    if (typeof magiFirst.message === "string" && magiFirst.message.trim()) {
+      lines.push(truncWords(magiFirst.message.trim(), 400));
+    }
+    if (lines.length > 0) {
+      sections.push(`First eligibility pass (summary)\n${lines.map((l) => `• ${l}`).join("\n")}`);
+    }
+  }
+
+  if (!useFirstScreenshot && typeof r.magiFirstSearchMessage === "string" && r.magiFirstSearchMessage.trim()) {
+    sections.push(`Details from the first review\n• ${truncWords(r.magiFirstSearchMessage.trim(), 500)}`);
+  }
+
+  const downstreamLines: string[] = [];
+  const bAuth = summarizeServiceOutcome("Billing sign-in", r.billingAuth);
+  if (bAuth) downstreamLines.push(`• ${bAuth}`);
+  const lk = summarizeServiceOutcome("Billing categories and priorities", r.lookupData);
+  if (lk) downstreamLines.push(`• ${lk}`);
+  const net = summarizeServiceOutcome("Internal billing task", r.nonEncounterTaskAdd);
+  if (net) downstreamLines.push(`• ${net}`);
+  const ins = summarizeServiceOutcome("Insurance update in the chart", r.insurancePolicy);
+  if (ins) downstreamLines.push(`• ${ins}`);
+  const sticky = summarizeServiceOutcome("Billing note on the chart", r.stickyNote);
+  if (sticky) downstreamLines.push(`• ${sticky}`);
+  if (downstreamLines.length > 0)
+    sections.push(`What happened next in billing\n${downstreamLines.join("\n")}`);
+
+  const planRowsFirst =
+    useFirstScreenshot && Array.isArray(firstSnap!.benefitAssignmentPlans)
+      ? (firstSnap!.benefitAssignmentPlans as unknown[])
+      : null;
+  const planRowsDefault =
+    r.searchEligibility != null &&
+    isRecord(r.searchEligibility) &&
+    Array.isArray(r.searchEligibility.benefitAssignmentPlans)
+      ? r.searchEligibility.benefitAssignmentPlans
+      : null;
+  appendBenefitPlanBriefs(
+    useFirstScreenshot
+      ? "Plan lines on the first eligibility screen (top rows)"
+      : "Plan lines on the eligibility screen (top rows)",
+    planRowsFirst ?? planRowsDefault,
+  );
+
+  return sections.filter(Boolean).join("\n\n");
+}
+
+/**
+ * Plain-language billing summary from Temporal OHID activity rows (deterministic; no LLM).
+ * Optional parent / workflow context is included when the billing spin-off ticket is created.
+ */
+export function formatOhidWorkflowReportDescription(opts: {
+  patientId: number | null | undefined;
+  claimId: number | null | undefined;
+  activities: Array<{ activityType: string | null; status: string }>;
+  closeEventType: string | null;
+  /** When set (e.g. billing summary ticket), add a short link line at the top */
+  parentTicketNumber?: string | null;
+  parentTicketId?: number | null;
+  temporalWorkflowId?: string | null;
+  workflowResult?: unknown | null;
+  workflowStartInput?: unknown | null;
+}): string {
+  const pid =
+    opts.patientId != null && Number.isFinite(Number(opts.patientId)) ? String(opts.patientId) : null;
+  const cid =
+    opts.claimId != null && Number.isFinite(Number(opts.claimId)) ? String(opts.claimId) : null;
+  const patientClaim =
+    pid && cid
+      ? `patient ${pid} (claim ${cid})`
+      : pid
+        ? `patient ${pid}`
+        : cid
+          ? `claim ${cid}`
+          : "this case (patient/claim not linked on the ticket)";
+
+  const outcome = humanizeWorkflowCloseEvent(opts.closeEventType);
+
+  const byStatus = (st: string) =>
+    opts.activities.filter((a) => normalizeAutomationStepStatus(a.status) === st);
+  const completed = byStatus("COMPLETED");
+  const failedLike = opts.activities.filter((a) => {
+    const s = normalizeAutomationStepStatus(a.status);
+    return s === "FAILED" || s === "TIMED_OUT" || s === "CANCELED";
+  });
+
+  const completedLabels = completed.map((a) => friendlyOhidActivityLabel(a.activityType));
+  const stepsSentence =
+    completedLabels.length > 0
+      ? `Completed steps included: ${formatStepListForSummary(completedLabels)}.`
+      : opts.activities.length === 0
+        ? "A step-by-step checklist was not available for this run."
+        : "The run record did not show which individual steps finished.";
+
+  let secondParagraph = `Ohio Medicaid eligibility for ${patientClaim} ${outcome}. ${stepsSentence}`;
+
+  if (failedLike.length > 0) {
+    secondParagraph += ` Something on the run may still need follow-up — see the linked denial ticket for details.`;
+  }
+
+  const blocks: string[] = [];
+
+  if (opts.parentTicketNumber && opts.parentTicketId != null && Number.isFinite(opts.parentTicketId)) {
+    blocks.push(
+      `This billing summary goes with denial ticket ${opts.parentTicketNumber} (#${opts.parentTicketId}).`,
+    );
+  } else if (opts.parentTicketNumber) {
+    blocks.push(`This billing summary goes with denial ticket ${opts.parentTicketNumber}.`);
+  }
+
+  const detailNarrative = buildOhidWorkflowDetailedNarrative(
+    opts.workflowStartInput ?? null,
+    opts.workflowResult ?? null,
+  );
+  if (detailNarrative.trim()) {
+    blocks.push(detailNarrative);
+  }
+
+  blocks.push(secondParagraph);
+
+  blocks.push(
+    "For attachments, full notes, and back-and-forth messages, use the linked denial ticket. This entry is a short billing summary only.",
+  );
+
+  return blocks.join("\n\n");
+}
+
+function mergeTicketMetadataJson(prev: string | null | undefined, patch: Record<string, unknown>): string {
+  let obj: Record<string, unknown> = {};
+  try {
+    if (prev) obj = JSON.parse(prev) as Record<string, unknown>;
+  } catch {
+    obj = {};
+  }
+  return JSON.stringify({ ...obj, ...patch });
+}
+
+/**
+ * Comma-separated `PZ_User.PositionId` values for manager handoff on the **denial workflow** ticket
+ * (not the billing summary ticket). Default `[5]`.
+ */
+export function ticketManagerPositionIdsFromEnv(): number[] {
   const raw = process.env.TICKET_MANAGER_POSITION_IDS?.trim();
   if (!raw) return [5];
   const ids = raw
     .split(",")
     .map((s) => Number(s.trim()))
     .filter((n) => Number.isFinite(n) && n > 0);
-  return ids.length > 0 ? Array.from(new Set(ids)) : [5];
+  return ids.length > 0 ? ids : [5];
 }
 
 /**
@@ -228,6 +935,13 @@ export type CreateSystemTicketInput = {
   metadata?: Record<string, unknown>;
 };
 
+export type AssignToUsersOptions = {
+  /** When false, `ManagerIdsCsv` on the ticket is ignored when building the assignee list (default true). */
+  mergeManagerIdsCsv?: boolean;
+  /** When true, existing assignee rows are removed so the ticket is assigned exactly to `userIds` (after merges). Default false (additive). */
+  replaceAssignees?: boolean;
+};
+
 export const TicketService = {
   toPublic: toSystemTicketPublic,
 
@@ -293,7 +1007,15 @@ export const TicketService = {
     });
   },
 
-  async assignToUsers(prisma: PrismaClient, ticketId: number, userIds: number[]): Promise<void> {
+  async assignToUsers(
+    prisma: PrismaClient,
+    ticketId: number,
+    userIds: number[],
+    opts?: AssignToUsersOptions,
+  ): Promise<void> {
+    const mergeManagerIdsCsv = opts?.mergeManagerIdsCsv !== false;
+    const replaceAssignees = opts?.replaceAssignees === true;
+
     const fromCaller = Array.from(new Set(userIds.filter((n) => Number.isFinite(n) && n > 0)));
 
     const ticketRow = await prisma.$queryRaw<{ ManagerIdsCsv: string | null }[]>`
@@ -302,7 +1024,9 @@ export const TicketService = {
     const csvIds = parseManagerIdsCsv(ticketRow?.[0]?.ManagerIdsCsv ?? null);
     // Merge role-based / workflow assignees with anyone already listed on the ticket (ManagerIdsCsv)
     // so dedicated managers (e.g. only in CSV) get assignee rows + in-app notifications.
-    const unionIds = Array.from(new Set([...fromCaller, ...csvIds])).filter((n) => Number.isFinite(n) && n > 0);
+    const unionIds = Array.from(new Set(mergeManagerIdsCsv ? [...fromCaller, ...csvIds] : fromCaller)).filter(
+      (n) => Number.isFinite(n) && n > 0,
+    );
     if (unionIds.length === 0) return;
 
     const priorAssignees = await prisma.$queryRaw<{ UserId: number }[]>`
@@ -313,10 +1037,21 @@ export const TicketService = {
     );
     const newlyAssigned = unionIds.filter((u) => !priorSet.has(u));
 
-    // Use raw SQL to avoid requiring regenerated Prisma client delegates.
-    for (const u of unionIds) {
-      await prisma.$executeRaw(
-        Prisma.sql`
+    if (replaceAssignees) {
+      await prisma.$executeRaw`
+        DELETE FROM dbo.SystemTicketAssignee WHERE TicketId = ${ticketId}
+      `;
+      for (const u of unionIds) {
+        await prisma.$executeRaw`
+          INSERT INTO dbo.SystemTicketAssignee (TicketId, UserId)
+          VALUES (${ticketId}, ${u})
+        `;
+      }
+    } else {
+      // Use raw SQL to avoid requiring regenerated Prisma client delegates.
+      for (const u of unionIds) {
+        await prisma.$executeRaw(
+          Prisma.sql`
           IF NOT EXISTS (
             SELECT 1 FROM dbo.SystemTicketAssignee WHERE TicketId = ${ticketId} AND UserId = ${u}
           )
@@ -325,15 +1060,21 @@ export const TicketService = {
             VALUES (${ticketId}, ${u})
           END
         `,
-      );
+        );
+      }
     }
 
     // Also store a comma-separated list on the ticket row.
     // This is a denormalized convenience field; assignments remain the source of truth.
-    const existingCsv = ticketRow?.[0]?.ManagerIdsCsv ?? null;
-    const existingIds = parseManagerIdsCsv(existingCsv);
-    const merged = Array.from(new Set([...existingIds, ...unionIds])).sort((a, b) => a - b);
-    const mergedCsv = merged.join(",");
+    let mergedCsv: string;
+    if (replaceAssignees && !mergeManagerIdsCsv) {
+      mergedCsv = [...unionIds].sort((a, b) => a - b).join(",");
+    } else {
+      const existingCsv = ticketRow?.[0]?.ManagerIdsCsv ?? null;
+      const existingIds = parseManagerIdsCsv(existingCsv);
+      const merged = Array.from(new Set([...existingIds, ...unionIds])).sort((a, b) => a - b);
+      mergedCsv = merged.join(",");
+    }
     await prisma.$executeRaw`
       UPDATE dbo.SystemTicket SET ManagerIdsCsv = ${mergedCsv} WHERE Id = ${ticketId}
     `;
@@ -381,7 +1122,8 @@ export const TicketService = {
 
   /**
    * Resolves active users for workflow handoff (manager positions, then admin PositionId 3 if none).
-   * Merges ticket creator into assignees when present. Idempotent via assignToUsers.
+   * Does not add the ticket creator to assignees — creators remain visible as reporter only.
+   * Idempotent via assignToUsers.
    */
   async ensureManagerHandoffAssignees(
     prisma: PrismaClient,
@@ -424,21 +1166,15 @@ export const TicketService = {
       return;
     }
 
-    const assigneeIds =
-      Number.isFinite(creatorId) && creatorId > 0
-        ? Array.from(new Set([...coreIds, creatorId]))
-        : coreIds;
-
-    await TicketService.assignToUsers(prisma, ticketId, assigneeIds);
+    await TicketService.assignToUsers(prisma, ticketId, coreIds);
   },
 
   /**
-   * When the denial OHID workflow’s final activity has completed, assign all active users whose
-   * `PZ_User.PositionId` is in `TICKET_MANAGER_POSITION_IDS` (default `5`). Resolves creator practice first,
-   * then any practice. Does not add the ticket creator unless their position is in that set.
+   * Assign **only** active billing users (`PZ_User.PositionId` **4**) to a ticket.
+   * Replaces assignees (does not merge `ManagerIdsCsv`). Used for OHID billing-summary tickets.
    */
   async ensureDenialManagersAfterOhidHandoff(prisma: PrismaClient, ticketId: number): Promise<void> {
-    const positions = denialManagerPositionIdsFromEnv();
+    const positions = [...OHID_SUMMARY_TICKET_POSITION_IDS];
     const ticketMeta = await prisma.systemTicket.findUnique({
       where: { Id: ticketId },
       select: { CreatedById: true },
@@ -468,14 +1204,248 @@ export const TicketService = {
       return;
     }
 
-    await TicketService.assignToUsers(prisma, ticketId, coreIds);
+    await TicketService.assignToUsers(prisma, ticketId, coreIds, {
+      mergeManagerIdsCsv: false,
+      replaceAssignees: true,
+    });
 
-    // Set default priority to Medium on auto-assignment if not already set.
     await prisma.$executeRaw`
       UPDATE dbo.SystemTicket
       SET Priority = COALESCE(Priority, 'Medium'), UpdatedAt = SYSUTCDATETIME()
       WHERE Id = ${ticketId}
     `;
+  },
+
+  /**
+   * Backfill `PatientId` / `ClaimId` on the denial workflow ticket from `Metadata.chargesReportDataId`
+   * when those columns are null. Does **not** change Description or assignees.
+   */
+  async backfillSystemTicketPatientClaimFromChargesMetadata(prisma: PrismaClient, ticketId: number): Promise<void> {
+    if (!Number.isFinite(ticketId) || ticketId < 1) return;
+
+    const rows = await prisma.$queryRaw<{ PatientId: number | null; ClaimId: number | null; Metadata: string | null }[]>`
+      SELECT PatientId, ClaimId, Metadata FROM dbo.SystemTicket WHERE Id = ${ticketId}
+    `;
+    const row = rows?.[0];
+    if (!row) return;
+
+    let metaObj: Record<string, unknown> = {};
+    try {
+      if (row.Metadata) metaObj = JSON.parse(row.Metadata) as Record<string, unknown>;
+    } catch {
+      metaObj = {};
+    }
+
+    const crdRaw = metaObj.chargesReportDataId;
+    const crdId = crdRaw !== undefined && crdRaw !== null && String(crdRaw).trim() !== "" ? Number(crdRaw) : NaN;
+
+    let patientId: number | null = row.PatientId;
+    let claimId: number | null = row.ClaimId;
+
+    if (!(Number.isFinite(crdId) && crdId > 0 && (patientId == null || claimId == null))) return;
+
+      try {
+        const charge = await prisma.chargesReportData.findUnique({
+          where: { Id: BigInt(crdId) },
+          select: { PatientId: true, ClaimId: true },
+        });
+        const pid = charge?.PatientId != null ? Number(charge.PatientId) : null;
+        const cid = charge?.ClaimId != null ? Number(charge.ClaimId) : null;
+        const data: { PatientId?: number | null; ClaimId?: number | null } = {};
+        if (patientId == null && pid != null && Number.isFinite(pid)) data.PatientId = pid;
+        if (claimId == null && cid != null && Number.isFinite(cid)) data.ClaimId = cid;
+        if (Object.keys(data).length > 0) {
+          await prisma.systemTicket.update({
+            where: { Id: ticketId },
+            data,
+          });
+        }
+      } catch (e) {
+        console.warn(
+        "[TicketService] backfillSystemTicketPatientClaimFromChargesMetadata:",
+          e instanceof Error ? e.message : String(e),
+        );
+      }
+  },
+
+  /**
+   * Creates a **separate** billing-team ticket (assignees = PositionId 4) with a Playwright/Temporal step report.
+   * The parent denial workflow ticket is unchanged (no description overwrite, no billing-only assignee replace).
+   * Idempotent via `Metadata.ohidBillingSummaryTicketId` on the parent row.
+   */
+  async ensureOhidBillingSummaryTicket(
+    prisma: PrismaClient,
+    workflowTicketId: number,
+    ctx: {
+      activities: Array<{ activityType: string | null; status: string }>;
+      closeEventType: string | null;
+      workflowResult?: unknown | null;
+      workflowStartInput?: unknown | null;
+    },
+  ): Promise<number | null> {
+    if (!Number.isFinite(workflowTicketId) || workflowTicketId < 1) return null;
+
+    await TicketService.backfillSystemTicketPatientClaimFromChargesMetadata(prisma, workflowTicketId);
+
+    const headerRow = await prisma.systemTicket.findUnique({
+      where: { Id: workflowTicketId },
+      select: {
+        Source: true,
+        ProcessType: true,
+        TemporalWorkflowId: true,
+        TicketNumber: true,
+        PatientId: true,
+        ClaimId: true,
+        Metadata: true,
+        CreatedById: true,
+      },
+    });
+    if (!headerRow) return null;
+    if (headerRow.Source === SYSTEM_TICKET_SOURCE_BILLING_SUMMARY) return null;
+    if (headerRow.ProcessType !== SYSTEM_TICKET_PROCESS_DENIAL_MANAGEMENT) return null;
+    if (!headerRow.TemporalWorkflowId || !String(headerRow.TemporalWorkflowId).trim()) return null;
+
+    let parentMeta: Record<string, unknown> = {};
+    try {
+      if (headerRow.Metadata) parentMeta = JSON.parse(headerRow.Metadata) as Record<string, unknown>;
+    } catch {
+      parentMeta = {};
+    }
+    const existingChild = parentMeta.ohidBillingSummaryTicketId;
+    if (typeof existingChild === "number" && Number.isFinite(existingChild) && existingChild > 0) {
+      const stillThere = await prisma.systemTicket.findUnique({ where: { Id: existingChild }, select: { Id: true } });
+      if (stillThere) return existingChild;
+    }
+
+    const patientId = headerRow.PatientId;
+    const claimId = headerRow.ClaimId;
+    const parentNumber = headerRow.TicketNumber ?? String(workflowTicketId);
+
+    const description = formatOhidWorkflowReportDescription({
+      patientId,
+      claimId,
+      activities: ctx.activities,
+      closeEventType: ctx.closeEventType,
+      parentTicketNumber: parentNumber,
+      parentTicketId: workflowTicketId,
+      temporalWorkflowId: headerRow.TemporalWorkflowId,
+      workflowResult: ctx.workflowResult ?? null,
+      workflowStartInput: ctx.workflowStartInput ?? null,
+    });
+
+    const childMeta = mergeTicketMetadataJson(null, {
+      parentSystemTicketId: workflowTicketId,
+      parentTicketNumber: parentNumber,
+      temporalWorkflowId: headerRow.TemporalWorkflowId,
+      chargesReportDataId: parentMeta.chargesReportDataId,
+      ohidBillingSummaryForWorkflowTicket: true,
+    });
+
+    let newChildId: number;
+    try {
+      newChildId = await prisma.$transaction(async (tx) => {
+        const locked = await tx.$queryRaw<
+          {
+            Id: number;
+            Metadata: string | null;
+            PatientId: number | null;
+            ClaimId: number | null;
+            TicketNumber: string;
+            CreatedById: number;
+            TemporalWorkflowId: string | null;
+            TemporalRunId: string | null;
+          }[]
+        >`
+          SELECT Id, Metadata, PatientId, ClaimId, TicketNumber, CreatedById, TemporalWorkflowId, TemporalRunId
+          FROM dbo.SystemTicket WITH (UPDLOCK, ROWLOCK)
+          WHERE Id = ${workflowTicketId}
+        `;
+        const parent = locked?.[0];
+        if (!parent) throw new Error("Parent ticket missing in transaction");
+
+        let m: Record<string, unknown> = {};
+        try {
+          if (parent.Metadata) m = JSON.parse(parent.Metadata) as Record<string, unknown>;
+        } catch {
+          m = {};
+        }
+        const again = m.ohidBillingSummaryTicketId;
+        if (typeof again === "number" && Number.isFinite(again) && again > 0) {
+          const exists = await tx.systemTicket.findUnique({ where: { Id: again }, select: { Id: true } });
+          if (exists) return again;
+        }
+
+        const row = await tx.systemTicket.create({
+          data: {
+            TicketNumber: makeTicketNumber(),
+            Type: SYSTEM_TICKET_TYPE,
+            Source: SYSTEM_TICKET_SOURCE_BILLING_SUMMARY,
+            ProcessType: SYSTEM_TICKET_PROCESS_OHID_BILLING_REPORT,
+            Status: "WAITING_FOR_USER",
+            AutomationStatus: "COMPLETED",
+            CreatedById: parent.CreatedById,
+            PatientId: parent.PatientId,
+            ClaimId: parent.ClaimId,
+            Subject: `OHID Playwright run — billing (${parent.TicketNumber})`,
+            Priority: "Medium",
+            Description: description,
+            Metadata: childMeta,
+          },
+        });
+
+        await tx.systemTicketEvent.create({
+          data: {
+            TicketId: row.Id,
+            EventType: "TICKET_CREATED",
+            Payload: JSON.stringify({
+              ticketNumber: row.TicketNumber,
+              kind: "ohid_billing_summary",
+              parentSystemTicketId: workflowTicketId,
+            }),
+          },
+        });
+
+        const mergedParent = mergeTicketMetadataJson(parent.Metadata, {
+          ohidBillingSummaryTicketId: row.Id,
+          ohidBillingSummaryCreatedAt: new Date().toISOString(),
+        });
+        await tx.systemTicket.update({
+          where: { Id: workflowTicketId },
+          data: { Metadata: mergedParent, UpdatedAt: new Date() },
+        });
+
+        return row.Id;
+      });
+    } catch (e) {
+      console.warn(
+        "[TicketService] ensureOhidBillingSummaryTicket:",
+        e instanceof Error ? e.message : String(e),
+      );
+      return null;
+    }
+
+    try {
+      await TicketService.ensureDenialManagersAfterOhidHandoff(prisma, newChildId);
+    } catch (e) {
+      console.warn(
+        "[TicketService] ensureOhidBillingSummaryTicket billing assignees:",
+        e instanceof Error ? e.message : String(e),
+      );
+    }
+
+    return newChildId;
+  },
+
+  /** @deprecated Prefer {@link ensureOhidBillingSummaryTicket}; kept for compatibility — only backfills patient/claim on the workflow ticket. */
+  async applyOhidWorkflowCompletionReport(
+    prisma: PrismaClient,
+    ticketId: number,
+    _ctx: {
+      activities: Array<{ activityType: string | null; status: string }>;
+      closeEventType: string | null;
+    },
+  ): Promise<void> {
+    await TicketService.backfillSystemTicketPatientClaimFromChargesMetadata(prisma, ticketId);
   },
 
   /**

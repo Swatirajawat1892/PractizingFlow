@@ -1,0 +1,85 @@
+- generic [ref=e2]:
+  - status "loadingText" [ref=e12]:
+    - generic [ref=e14]: Loading...
+  - generic [ref=e19]:
+    - main [ref=e20]:
+      - generic [ref=e21]:
+        - img "One Healthcare ID Logo" [ref=e22]
+        - heading "Welcome to One Healthcare ID" [level=1] [ref=e23]
+      - generic [ref=e25]:
+        - generic [ref=e27]:
+          - generic [ref=e30]: 
+          - generic [ref=e31]: Language
+          - button "Language English" [ref=e34]:
+            - text: English
+            - generic [ref=e35]: ↑
+        - generic [ref=e38]:
+          - heading "Sign In" [level=2] [ref=e39]
+          - generic [ref=e40]:
+            - generic [ref=e41]: One Healthcare ID or Email Address
+            - textbox "One Healthcare ID or Email Address" [ref=e43]:
+              - /placeholder: ""
+          - link "Forgot One Healthcare ID?" [ref=e44]
+          - button "Continue" [ref=e45] [cursor=pointer]
+          - generic [ref=e46]:
+            - separator [ref=e47]
+            - generic [ref=e48]: or
+          - button "Create One Healthcare ID" [ref=e49] [cursor=pointer]
+          - button "Manage My One Healthcare ID" [ref=e50] [cursor=pointer]
+        - generic [ref=e51]:
+          - generic [ref=e54]:
+            - generic [ref=e57]: 
+            - link "Chat with support (Opens in a new window)" [ref=e58]:
+              - text:  Chat with support
+              - generic [ref=e59]: (Opens in a new window)
+          - generic [ref=e60]:
+            - generic [ref=e63]: 
+            - link "Help Center (Opens in a new window)" [ref=e64]:
+              - text:  Help Center
+              - generic [ref=e65]: (Opens in a new window)
+      - generic [ref=e66]:
+        - generic [ref=e70]:
+          - heading "Move from risky passwords to secure, passwordless authentication." [level=2] [ref=e71]
+          - generic [ref=e73]:
+            - paragraph [ref=e74]: A fast, flexible and reliable experience with one click.
+            - button "Get Started" [ref=e75] [cursor=pointer]
+        - paragraph [ref=e77]:
+          - text: Do not bookmark this login page. Instead, bookmark
+          - link "UHCprovider.com" [ref=e78] [cursor=pointer]:
+            - /url: https://uhcprovider.com
+          - text: then click "Sign In" next time you want to log in.
+        - paragraph [ref=e79]:
+          - strong [ref=e80]:
+            - text: We're experiencing high call volume - get faster assistance through our self-service and
+            - link "help center" [ref=e81] [cursor=pointer]:
+              - /url: https://identity.onehealthcareid.com/help/en
+            - text: options.
+        - paragraph [ref=e82]: If you still need assistance, contact support at 1-855-819-5909
+        - paragraph [ref=e83]:
+          - strong [ref=e84]: "Important:"
+          - text: Ensure you have your
+          - strong [ref=e85]: phone and recovery code
+          - text: ready when contacting support for account verification. Support cannot assist if the required information is missing, and you may need to create a new account to regain access.
+          - strong [ref=e86]:
+            - link "FAQs" [ref=e87] [cursor=pointer]:
+              - /url: https://identity.onehealthcareid.com/help/en
+    - contentinfo [ref=e88]:
+      - generic [ref=e89]:
+        - paragraph [ref=e90]: © 2026 All rights reserved.
+        - generic [ref=e91]:
+          - link "Privacy Policy (Opens in a new window)" [ref=e92] [cursor=pointer]:
+            - /url: index.html#/privacyPolicy
+            - generic [ref=e93]: 
+            - text: Privacy Policy
+            - generic [ref=e94]: (Opens in a new window)
+          - link "Terms of Use (Opens in a new window)" [ref=e96] [cursor=pointer]:
+            - /url: index.html#/termsOfUse
+            - generic [ref=e97]: 
+            - text: Terms of Use
+            - generic [ref=e98]: (Opens in a new window)
+          - link "Accessibility (Opens in a new window)" [ref=e100] [cursor=pointer]:
+            - /url: index.html#/accessibility
+            - generic [ref=e101]: 
+            - text: Accessibility
+            - generic [ref=e102]: (Opens in a new window)
+        - img "One Healthcare ID Logo" [ref=e104]

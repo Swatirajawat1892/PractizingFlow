@@ -463,6 +463,8 @@ function StatusTransitionBadges(props: {
   );
 }
 
+const ASSIGNEES_PREVIEW_LIMIT = 3;
+
 export default function TicketDetailsPage() {
   const [, params] = useRoute("/tickets/:id");
   const ticketId = Number(params?.id);
@@ -817,6 +819,7 @@ export default function TicketDetailsPage() {
 
   const [writeOffRejectOpen, setWriteOffRejectOpen] = useState(false);
   const [writeOffRejectReason, setWriteOffRejectReason] = useState("");
+  const [assigneesListOpen, setAssigneesListOpen] = useState(false);
 
   const writeOffApproveMutation = useMutation({
     mutationFn: async () => {
@@ -1115,6 +1118,36 @@ export default function TicketDetailsPage() {
         </div>
       ) : null}
 
+      <Dialog open={assigneesListOpen} onOpenChange={setAssigneesListOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>All assignees</DialogTitle>
+            <DialogDescription className="text-xs font-mono text-foreground">
+              {ticket?.TicketNumber ?? `#${ticketId}`}
+            </DialogDescription>
+          </DialogHeader>
+          <ScrollArea className="max-h-[min(60vh,420px)] pr-3">
+            <ul className="space-y-2 text-sm">
+              {ticket?.assignedUsers?.map((u) => (
+                <li key={u.id} className="flex flex-wrap items-center gap-2 border-b border-border/40 pb-2 last:border-0">
+                  <span>{u.name}</span>
+                  {u.assigneeEscalated ? (
+                    <Badge variant="destructive" className="text-[10px] px-1.5 py-0">
+                      Escalated (idle)
+                    </Badge>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </ScrollArea>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setAssigneesListOpen(false)}>
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={writeOffRejectOpen} onOpenChange={setWriteOffRejectOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
@@ -1312,18 +1345,30 @@ export default function TicketDetailsPage() {
                   <div className="text-xs text-muted-foreground">Assigned to</div>
                   <div className="text-sm mt-1 space-y-1.5">
                     {ticket.assignedUsers && ticket.assignedUsers.length > 0 ? (
-                      <ul className="space-y-1">
-                        {ticket.assignedUsers.map((u) => (
-                          <li key={u.id} className="flex flex-wrap items-center gap-2">
-                            <span>{u.name}</span>
-                            {u.assigneeEscalated ? (
-                              <Badge variant="destructive" className="text-[10px] px-1.5 py-0">
-                                Escalated (idle)
-                              </Badge>
-                            ) : null}
-                          </li>
-                        ))}
-                      </ul>
+                      <>
+                        <ul className="space-y-1">
+                          {ticket.assignedUsers.slice(0, ASSIGNEES_PREVIEW_LIMIT).map((u) => (
+                            <li key={u.id} className="flex flex-wrap items-center gap-2">
+                              <span>{u.name}</span>
+                              {u.assigneeEscalated ? (
+                                <Badge variant="destructive" className="text-[10px] px-1.5 py-0">
+                                  Escalated (idle)
+                                </Badge>
+                              ) : null}
+                            </li>
+                          ))}
+                        </ul>
+                        {ticket.assignedUsers.length > ASSIGNEES_PREVIEW_LIMIT ? (
+                          <Button
+                            type="button"
+                            variant="link"
+                            className="h-auto px-0 py-0 text-xs font-medium"
+                            onClick={() => setAssigneesListOpen(true)}
+                          >
+                            +{ticket.assignedUsers.length - ASSIGNEES_PREVIEW_LIMIT} more
+                          </Button>
+                        ) : null}
+                      </>
                     ) : (
                       <span>{ticket.assignedTo?.name ?? ticket.AssignedToId ?? "N/A"}</span>
                     )}

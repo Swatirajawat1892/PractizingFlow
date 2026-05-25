@@ -5,33 +5,50 @@ import crypto from "crypto";
 import path from "path";
 import fs from "fs";
 import multer from "multer";
+import rateLimit from "express-rate-limit";
 import { Connection, WorkflowClient } from "@temporalio/client";
 
+import { createDebugEmailPreviewRouter } from "./routes/debugEmailPreview";
+import { healthRouter } from "./routes/health";
 import { serveStatic } from "./static";
 import { setupVite } from "./vite";
 import { connectDB } from "./sqldb";
 import { prisma } from "./prisma";
-import { uploadToS3, getPresignedUrl, ticketAttachmentKey } from "./s3";
+import { uploadToS3, deleteFromS3, getPresignedUrl, ticketAttachmentKey } from "./s3";
 import {
   TicketService,
   ensureSystemTicketAttachmentTable,
   loadAdminApproversForWriteOff,
+  ticketManagerPositionIdsFromEnv,
 } from "./tickets/ticketService";
 import { TICKET_LIFECYCLE_STATUSES, normalizeLegacyTicketStatus } from "../shared/systemTicketStatus";
 import { buildForgotPasswordEmail, buildPasswordResetEmail, buildTemporaryPasswordEmail, sendEmail } from "./email";
 import { Prisma } from "@prisma/client";
-import type { ChargesReportData, PZ_User } from "@prisma/client";
+import type { ChargesReportData, DenialRule, PZ_User, PZ_UserAuthentication, SystemTicket } from "@prisma/client";
+import { expressJsonBigIntReplacer, jsonCloneWithBigInt, jsonStringifyWithBigInt } from "./jsonBigInt";
 
 const TICKET_LIFECYCLE_STATUS_SET = new Set<string>(TICKET_LIFECYCLE_STATUSES as readonly string[]);
 
-// Ensure BigInt values from SQL Server (e.g. Id bigint) can be safely JSON-serialized
-// without per-record mapping. Values are converted to numbers when safe, otherwise strings.
-(BigInt.prototype as any).toJSON = function () {
-  const asNumber = Number(this);
-  return Number.isFinite(asNumber) ? asNumber : this.toString();
-};
-
 const app = express();
+app.set("json replacer", expressJsonBigIntReplacer);
+
+function configureTrustProxy(application: express.Application): void {
+  const v = process.env.TRUST_PROXY?.trim();
+  if (!v || v === "0" || v.toLowerCase() === "false") return;
+  const lower = v.toLowerCase();
+  if (lower === "true" || lower === "1") {
+    application.set("trust proxy", 1);
+    return;
+  }
+  const n = Number(v);
+  if (Number.isFinite(n) && n >= 0) {
+    application.set("trust proxy", n);
+    return;
+  }
+  application.set("trust proxy", v);
+}
+
+configureTrustProxy(app);
 
 declare module "http" {
   interface IncomingMessage {
@@ -54,6 +71,109 @@ interface AuthUser {
 }
 
 const AUTH_COOKIE_NAME = "denialflow_auth";
+
+/** Parse positive integer env for rate limits; falls back if unset or invalid. */
+function envPositiveInt(name: string, fallback: number): number {
+  const raw = process.env[name]?.trim();
+  if (!raw) return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+}
+
+/** JSON body matches other auth errors: `{ message: string }` at 429. */
+const authLoginRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: envPositiveInt("AUTH_LOGIN_RATE_LIMIT_MAX", 80),
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res, _next, options) => {
+    res.status(options.statusCode).json({
+      message: "Too many login attempts. Please try again in a few minutes.",
+    });
+  },
+});
+
+const authForgotPasswordRateLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: envPositiveInt("AUTH_FORGOT_PASSWORD_RATE_LIMIT_MAX", 25),
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res, _next, options) => {
+    res.status(options.statusCode).json({
+      message: "Too many password reset requests. Please try again later.",
+    });
+  },
+});
+
+/** Shared cap for validate-reset-token, reset-password, change-password. */
+const authSensitiveMutationRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: envPositiveInt("AUTH_SENSITIVE_MUTATION_RATE_LIMIT_MAX", 40),
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res, _next, options) => {
+    res.status(options.statusCode).json({
+      message: "Too many attempts. Please try again later.",
+    });
+  },
+});
+
+const internalPlaywrightUploadRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: envPositiveInt("INTERNAL_PLAYWRIGHT_UPLOAD_RATE_LIMIT_MAX", 120),
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res, _next, options) => {
+    res.status(options.statusCode).json({
+      message: "Too many upload requests. Please try again later.",
+    });
+  },
+});
+
+const IS_PRODUCTION = process.env.NODE_ENV === "production";
+
+/**
+ * For JSON bodies that include an `error` field on failures: in production, clients get a generic
+ * string (details stay in server logs only). In development, a truncated technical message.
+ */
+function publicApiErrorDetail(payload: unknown, maxLen = 400): string {
+  if (IS_PRODUCTION) {
+    return "See server logs for details.";
+  }
+  const msg =
+    payload instanceof Error
+      ? payload.message
+      : typeof payload === "string"
+        ? payload
+        : String(payload);
+  return msg.length > maxLen ? msg.slice(0, maxLen) : msg;
+}
+
+function prismaClientErrorCode(err: unknown): string | undefined {
+  if (err === null || typeof err !== "object" || !("code" in err)) return undefined;
+  const c = (err as { code?: unknown }).code;
+  return typeof c === "string" ? c : undefined;
+}
+
+/** Driver / SQL Server code sometimes under `meta.code` (e.g. 2627 unique violation). */
+function prismaClientMetaSqlCode(err: unknown): string | undefined {
+  if (err === null || typeof err !== "object" || !("meta" in err)) return undefined;
+  const meta = (err as { meta?: unknown }).meta;
+  if (meta === null || typeof meta !== "object" || !("code" in meta)) return undefined;
+  const c = (meta as { code?: unknown }).code;
+  if (typeof c === "string") return c;
+  if (typeof c === "number") return String(c);
+  return undefined;
+}
+
+/** Matches `res.cookie` so `clearCookie` reliably removes the token (esp. when `secure` is set). */
+const AUTH_COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const AUTH_COOKIE_BASE = {
+  httpOnly: true as const,
+  sameSite: "lax" as const,
+  secure: IS_PRODUCTION,
+  path: "/" as const,
+};
 
 function parseCookies(req: Request): Record<string, string> {
   const header = req.headers.cookie;
@@ -87,7 +207,7 @@ function mapUserRecord(user: PZ_User & { PZ_UserRole?: { PZ_Role?: { RoleName: s
   return {
     id: String(user.Id),
     // Prefer real email (if present) for display; auth still uses UserName.
-    email: (user as any).Email ?? user.UserName,
+    email: user.Email ?? user.UserName,
     firstName: user.FirstName,
     lastName: user.LastName,
     role,
@@ -121,7 +241,7 @@ async function repairStuckAwaitingManagerHandoffs(): Promise<void> {
     for (const raw of stuckRows ?? []) {
       const tid = Number((raw as { Id: number }).Id);
       if (!Number.isFinite(tid) || tid < 1) continue;
-      await TicketService.ensureDenialManagersAfterOhidHandoff(prisma, tid);
+      await TicketService.ensureManagerHandoffAssignees(prisma, tid, ticketManagerPositionIdsFromEnv());
       void generateAndSaveTicketDescription(tid);
     }
   } catch (e) {
@@ -315,7 +435,7 @@ app.use((req, res, next) => {
       let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
       if (capturedJsonResponse) {
         try {
-          logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
+          logLine += ` :: ${jsonStringifyWithBigInt(capturedJsonResponse)}`;
         } catch {
           // ignore JSON stringify errors
         }
@@ -354,45 +474,7 @@ async function requireAdmin(req: Request, res: Response): Promise<AuthUser | nul
   return user;
 }
 
-// --- Debug / Preview (Admin only) ---
-// View email templates in the browser without sending.
-// Example:
-//   GET /api/debug/email/preview?kind=temporary&userName=testuser&password=Temp123!&loginUrl=http://localhost:4000/login
-//   GET /api/debug/email/preview?kind=reset&resetLink=http://localhost:4000/reset-password?token=abc
-app.get("/api/debug/email/preview", async (req, res) => {
-  const admin = await requireAdmin(req, res);
-  if (!admin) return;
-
-  const kind = typeof req.query.kind === "string" ? req.query.kind : "temporary";
-  const format = typeof req.query.format === "string" ? req.query.format : "html";
-
-  if (kind === "reset") {
-    const resetLink =
-      (typeof req.query.resetLink === "string" && req.query.resetLink) ||
-      "http://localhost:4000/reset-password?token=example";
-    const userName = typeof req.query.userName === "string" ? req.query.userName : undefined;
-    const built = buildPasswordResetEmail(resetLink, userName);
-
-    if (format === "json") return res.json(built);
-    res.setHeader("Content-Type", "text/html; charset=utf-8");
-    return res.send(built.html);
-  }
-
-  const previewUserName = typeof req.query.userName === "string" ? req.query.userName : "testuser";
-  const password = typeof req.query.password === "string" ? req.query.password : "TempPassw0rd!234";
-  const loginUrl =
-    (typeof req.query.loginUrl === "string" && req.query.loginUrl) || "http://localhost:4000/login";
-
-  const built = buildTemporaryPasswordEmail({
-    userName: previewUserName,
-    temporaryPassword: password,
-    loginUrl,
-  });
-
-  if (format === "json") return res.json(built);
-  res.setHeader("Content-Type", "text/html; charset=utf-8");
-  return res.send(built.html);
-});
+app.use(createDebugEmailPreviewRouter(requireAdmin));
 
 // Shape returned to the client for user-management pages
 function mapFullUser(
@@ -416,7 +498,7 @@ function mapFullUser(
   return {
     id: String(user.Id),
     userName: user.UserName,
-    email: (user as any).Email ?? null,
+    email: user.Email ?? null,
     firstName: user.FirstName,
     lastName: user.LastName,
     role,
@@ -431,6 +513,20 @@ function mapFullUser(
     createdAt: user.CreatedDate ?? null,
   };
 }
+
+type FullUserClient = ReturnType<typeof mapFullUser>;
+
+type AdminUserWriteResponse = FullUserClient & {
+  emailSent: boolean;
+  temporaryPassword?: string;
+  emailError?: string;
+};
+
+/** Minimal row for password-reset token validation (raw SQL + Prisma). */
+type PasswordResetAuthRecord = Pick<
+  PZ_UserAuthentication,
+  "Id" | "UserId" | "Token" | "SmallToken" | "ExpiryDateTime" | "CreatedDateTime"
+>;
 
 // Resolve or create a ConfigPosition record for a given department/position name
 async function getOrCreatePositionId(department?: string | null): Promise<number> {
@@ -447,7 +543,7 @@ async function getOrCreatePositionId(department?: string | null): Promise<number
       data: {
         Id: await getNextManualId("ConfigPosition"),
         PositionName: name,
-      } as any,
+      },
     });
     return created.Id;
   }
@@ -462,7 +558,7 @@ async function getOrCreatePositionId(department?: string | null): Promise<number
     data: {
       Id: await getNextManualId("ConfigPosition"),
       PositionName: "General",
-    } as any,
+    },
   });
   return created.Id;
 }
@@ -513,8 +609,8 @@ app.get("/api/users", async (req, res) => {
   const limit = Number(pageSize) > 0 ? Number(pageSize) : 100;
   const skip = (pageNum - 1) * limit;
 
-  const where: any = {};
-  const and: any[] = [];
+  const where: Prisma.PZ_UserWhereInput = {};
+  const and: Prisma.PZ_UserWhereInput[] = [];
 
   // Text search across name, username, and department/position
   if (typeof search === "string" && search.trim() !== "") {
@@ -590,7 +686,7 @@ app.get("/api/users", async (req, res) => {
 
   // Status filter
   if (typeof status === "string" && status !== "" && status !== "all") {
-    const statusFilters: any[] = [];
+    const statusFilters: Prisma.PZ_UserWhereInput[] = [];
     if (status === "active") {
       statusFilters.push({ Active: true, IsHide: false });
     } else if (status === "inactive") {
@@ -608,7 +704,7 @@ app.get("/api/users", async (req, res) => {
   }
 
   if (and.length > 0) {
-    where.AND = [...(where.AND ?? []), ...and];
+    where.AND = and;
   }
 
   try {
@@ -768,7 +864,7 @@ app.post("/api/users", async (req, res) => {
         IsAdmin: role === "Admin",
         CreatedBy: admin.email?.substring(0, 15) || "SYSTEM",
         CreatedDate: new Date(),
-      } as any,
+      },
       include: {
         ConfigPosition: true,
         PZ_UserRole: {
@@ -787,7 +883,7 @@ app.post("/api/users", async (req, res) => {
           data: {
             Id: await getNextManualId("PZ_Role"),
             RoleName: roleName,
-          } as any,
+          },
         });
       }
 
@@ -797,7 +893,7 @@ app.post("/api/users", async (req, res) => {
           RoleId: dbRole.Id,
           CreatedBy: admin.email?.substring(0, 15) || "SYSTEM",
           CreatedDate: new Date(),
-        } as any,
+        },
       });
     }
 
@@ -829,7 +925,7 @@ app.post("/api/users", async (req, res) => {
       text,
     });
 
-    const responsePayload: any = {
+    const responsePayload: AdminUserWriteResponse = {
       ...mapFullUser(refreshed!),
       emailSent: emailResult.success,
     };
@@ -869,7 +965,7 @@ app.put("/api/users/:id", async (req, res) => {
   try {
     const positionId = await getOrCreatePositionId(department);
 
-    const data: any = {
+    const data: Prisma.PZ_UserUncheckedUpdateInput = {
       FirstName: firstName.trim(),
       LastName: lastName.trim(),
       PositionId: positionId,
@@ -917,7 +1013,7 @@ app.put("/api/users/:id", async (req, res) => {
           data: {
             Id: await getNextManualId("PZ_Role"),
             RoleName: roleName,
-          } as any,
+          },
         });
       }
 
@@ -933,12 +1029,12 @@ app.put("/api/users/:id", async (req, res) => {
           RoleId: dbRole.Id,
           CreatedBy: admin.email?.substring(0, 15) || "SYSTEM",
           CreatedDate: new Date(),
-        } as any,
+        },
         update: {
           RoleId: dbRole.Id,
           ModifiedBy: admin.email?.substring(0, 15) || "SYSTEM",
           ModifiedDate: new Date(),
-        } as any,
+        },
       }).catch(async () => {
         // If upsert fails due to invalid where.Id, ensure we at least have one role row
         const existing = await prisma.pZ_UserRole.findFirst({
@@ -951,7 +1047,7 @@ app.put("/api/users/:id", async (req, res) => {
               RoleId: dbRole.Id,
               ModifiedBy: admin.email?.substring(0, 15) || "SYSTEM",
               ModifiedDate: new Date(),
-            } as any,
+            },
           });
         } else {
           await prisma.pZ_UserRole.create({
@@ -960,7 +1056,7 @@ app.put("/api/users/:id", async (req, res) => {
               RoleId: dbRole.Id,
               CreatedBy: admin.email?.substring(0, 15) || "SYSTEM",
               CreatedDate: new Date(),
-            } as any,
+            },
           });
         }
       });
@@ -1079,7 +1175,7 @@ app.post("/api/users/:id/reset", async (req, res) => {
       return res.status(404).json({ message: "User not found" });
     }
 
-    const toEmail = ((user as any).Email as string | null) ?? null;
+    const toEmail = user.Email ?? null;
     if (!toEmail) {
       return res.status(400).json({ message: "User does not have an email address set" });
     }
@@ -1116,7 +1212,7 @@ app.post("/api/users/:id/reset", async (req, res) => {
       text,
     });
 
-    const payload: any = {
+    const payload: AdminUserWriteResponse = {
       ...mapFullUser(updated),
       emailSent: emailResult.success,
     };
@@ -1262,7 +1358,7 @@ app.patch("/api/users/:id/role", async (req, res) => {
         data: {
           Id: await getNextManualId("PZ_Role"),
           RoleName: roleName,
-        } as any,
+        },
       });
     }
 
@@ -1277,7 +1373,7 @@ app.patch("/api/users/:id/role", async (req, res) => {
           RoleId: dbRole.Id,
           ModifiedBy: admin.email?.substring(0, 15) || "SYSTEM",
           ModifiedDate: new Date(),
-        } as any,
+        },
       });
     } else {
       await prisma.pZ_UserRole.create({
@@ -1286,7 +1382,7 @@ app.patch("/api/users/:id/role", async (req, res) => {
           RoleId: dbRole.Id,
           CreatedBy: admin.email?.substring(0, 15) || "SYSTEM",
           CreatedDate: new Date(),
-        } as any,
+        },
       });
     }
 
@@ -1320,7 +1416,7 @@ app.get("/api/auth/user", async (req, res) => {
 });
 
 // Login with UserName and UserPassword (plain text -> SHA256 hash compare)
-app.post("/api/auth/login", async (req, res) => {
+app.post("/api/auth/login", authLoginRateLimiter, async (req, res) => {
   const { UserName, UserPassword } = req.body ?? {};
 
   if (!UserName || !UserPassword) {
@@ -1334,7 +1430,7 @@ app.post("/api/auth/login", async (req, res) => {
       where: {
         OR: [{ UserName: input }, { Email: input }],
         Active: true,
-      } as any,
+      },
     });
 
     if (!user || !(await verifyPassword(user, UserPassword))) {
@@ -1344,10 +1440,8 @@ app.post("/api/auth/login", async (req, res) => {
     const authUser = mapUserRecord(user);
 
     res.cookie(AUTH_COOKIE_NAME, String(user.Id), {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
+      ...AUTH_COOKIE_BASE,
+      maxAge: AUTH_COOKIE_MAX_AGE_MS,
     });
 
     return res.json({ message: "Login successful", user: authUser });
@@ -1359,12 +1453,12 @@ app.post("/api/auth/login", async (req, res) => {
 
 // Logout
 app.post("/api/auth/logout", (_req, res) => {
-  res.clearCookie(AUTH_COOKIE_NAME);
+  res.clearCookie(AUTH_COOKIE_NAME, AUTH_COOKIE_BASE);
   return res.json({ message: "Logout successful" });
 });
 
 // Forgot password: send reset link + 6-digit code (token in URL)
-app.post("/api/auth/forgot-password", async (req, res) => {
+app.post("/api/auth/forgot-password", authForgotPasswordRateLimiter, async (req, res) => {
   const { email } = req.body ?? {};
 
   // Always return success to avoid user enumeration
@@ -1379,11 +1473,11 @@ app.post("/api/auth/forgot-password", async (req, res) => {
     const user = await prisma.pZ_User.findFirst({
       where: {
         OR: [{ Email: input }, { UserName: input }],
-      } as any,
+      },
     });
 
     if (!user) return okResponse();
-    const toEmail = (user as any).Email as string | null;
+    const toEmail = user.Email;
     if (!toEmail) return okResponse();
 
     const token = crypto.randomBytes(32).toString("hex");
@@ -1401,7 +1495,7 @@ app.post("/api/auth/forgot-password", async (req, res) => {
           SmallToken: code,
           ExpiryDateTime: expiresAt,
           CreatedDateTime: new Date(),
-        } as any,
+        },
       });
       // Verify the token was stored correctly
       const verifyRecord = await prisma.pZ_UserAuthentication.findUnique({
@@ -1412,7 +1506,7 @@ app.post("/api/auth/forgot-password", async (req, res) => {
       } else {
         console.log(`[forgot-password] Token verified successfully in database`);
       }
-    } catch (createErr: any) {
+    } catch (createErr: unknown) {
       console.error(`[forgot-password] Failed to create auth record:`, createErr);
       throw createErr; // Re-throw to be caught by outer try-catch
     }
@@ -1443,7 +1537,7 @@ app.post("/api/auth/forgot-password", async (req, res) => {
 });
 
 // Validate reset token (used by client/reset-password.tsx)
-app.post("/api/auth/validate-reset-token", async (req, res) => {
+app.post("/api/auth/validate-reset-token", authSensitiveMutationRateLimiter, async (req, res) => {
   const { token, email } = req.body ?? {};
   if (!token || typeof token !== "string" || !email || typeof email !== "string") {
     console.log(`[validate-reset-token] Missing token or email. Token: ${token ? "present" : "missing"}, Email: ${email ? "present" : "missing"}`);
@@ -1454,11 +1548,20 @@ app.post("/api/auth/validate-reset-token", async (req, res) => {
     const now = new Date();
     // Use raw SQL by default - Prisma has issues with SQL Server Text fields
     // SQL Server Text fields require special handling
-    let record: any = null;
+    let record: PasswordResetAuthRecord | null = null;
 
     try {
       // Try parameterized query first (safest)
-      const rawResults = await prisma.$queryRaw<any[]>`
+      const rawResults = await prisma.$queryRaw<
+        {
+          Id: number;
+          UserId: number;
+          Token: string | null;
+          SmallToken: string;
+          ExpiryDateTime: Date | null;
+          CreatedDateTime: Date | null;
+        }[]
+      >`
         SELECT Id, UserId, Token, SmallToken, ExpiryDateTime, CreatedDateTime
         FROM dbo.PZ_UserAuthentication
         WHERE CAST(Token AS NVARCHAR(MAX)) = CAST(${token} AS NVARCHAR(MAX))
@@ -1483,13 +1586,22 @@ app.post("/api/auth/validate-reset-token", async (req, res) => {
       }
 
       // Debug: Check all records with this token (expired or not) for logging
-      const allRecords = await prisma.$queryRaw<any[]>`
+      const allRecords = await prisma.$queryRaw<
+        {
+          Id: number;
+          UserId: number;
+          Token: string | null;
+          SmallToken: string;
+          ExpiryDateTime: Date | null;
+          CreatedDateTime: Date | null;
+        }[]
+      >`
         SELECT Id, UserId, Token, SmallToken, ExpiryDateTime, CreatedDateTime
         FROM dbo.PZ_UserAuthentication
         WHERE CAST(Token AS NVARCHAR(MAX)) = CAST(${token} AS NVARCHAR(MAX))
       `;
 
-    } catch (rawErr: any) {
+    } catch (rawErr: unknown) {
       console.error(`[validate-reset-token] Raw SQL query error:`, rawErr);
       // Fallback to Prisma (might not work but worth trying)
       try {
@@ -1499,7 +1611,7 @@ app.post("/api/auth/validate-reset-token", async (req, res) => {
             ExpiryDateTime: {
               gt: now,
             },
-          } as any,
+          },
         });
         if (record) {
           console.log(`[validate-reset-token] Prisma fallback found record`);
@@ -1515,7 +1627,7 @@ app.post("/api/auth/validate-reset-token", async (req, res) => {
       const expiredRecord = await prisma.pZ_UserAuthentication.findFirst({
         where: {
           Token: token,
-        } as any,
+        },
       });
       if (expiredRecord) {
         console.log(`[validate-reset-token] Token found but expired. Expiry: ${expiredRecord.ExpiryDateTime?.toISOString() || "null"}`);
@@ -1533,7 +1645,7 @@ app.post("/api/auth/validate-reset-token", async (req, res) => {
 });
 
 // Reset password (token + email + 6-digit code + new password)
-app.post("/api/auth/reset-password", async (req, res) => {
+app.post("/api/auth/reset-password", authSensitiveMutationRateLimiter, async (req, res) => {
   const { token, email, code, password } = req.body ?? {};
 
   if (!token || typeof token !== "string") return res.status(400).json({ message: "Token is required" });
@@ -1546,7 +1658,16 @@ app.post("/api/auth/reset-password", async (req, res) => {
   try {
     // Use raw SQL for Text field queries (Prisma has issues with SQL Server Text fields)
     const now = new Date();
-    const rawResults = await prisma.$queryRaw<any[]>`
+    const rawResults = await prisma.$queryRaw<
+      {
+        Id: number;
+        UserId: number;
+        Token: string | null;
+        SmallToken: string;
+        ExpiryDateTime: Date | null;
+        CreatedDateTime: Date | null;
+      }[]
+    >`
       SELECT Id, UserId, Token, SmallToken, ExpiryDateTime, CreatedDateTime
       FROM dbo.PZ_UserAuthentication
       WHERE CAST(Token AS NVARCHAR(MAX)) = CAST(${token} AS NVARCHAR(MAX))
@@ -1555,7 +1676,7 @@ app.post("/api/auth/reset-password", async (req, res) => {
         AND ExpiryDateTime > ${now}
     `;
 
-    let record: any = null;
+    let record: PasswordResetAuthRecord | null = null;
     if (rawResults && rawResults.length > 0) {
       record = {
         Id: rawResults[0].Id,
@@ -1572,10 +1693,10 @@ app.post("/api/auth/reset-password", async (req, res) => {
       try {
         record = await prisma.pZ_UserAuthentication.findFirst({
           where: {
-            Token: { equals: token },
-            SmallToken: { equals: code.trim() },
-            ExpiryDateTime: { not: null, gt: new Date() },
-          } as any,
+            Token: token,
+            SmallToken: code.trim(),
+            ExpiryDateTime: { gt: now },
+          },
         });
       } catch (prismaErr) {
         console.error(`[reset-password] Prisma fallback failed:`, prismaErr);
@@ -1590,7 +1711,7 @@ app.post("/api/auth/reset-password", async (req, res) => {
     const user = await prisma.pZ_User.findUnique({ where: { Id: record.UserId } });
     if (!user) return res.status(400).json({ message: "Invalid reset request" });
 
-    const matchEmail = (user as any).Email ?? user.UserName;
+    const matchEmail = user.Email ?? user.UserName;
     if (email.trim() !== String(matchEmail).trim()) {
       return res.status(400).json({ message: "Invalid reset request" });
     }
@@ -1601,7 +1722,7 @@ app.post("/api/auth/reset-password", async (req, res) => {
         UserPassword: hashPassword(password),
         ModifiedBy: "SYSTEM",
         ModifiedDate: new Date(),
-      } as any,
+      },
     });
 
     // Invalidate tokens for this user
@@ -1615,7 +1736,7 @@ app.post("/api/auth/reset-password", async (req, res) => {
 });
 
 // Change password for the currently authenticated user
-app.post("/api/auth/change-password", async (req, res) => {
+app.post("/api/auth/change-password", authSensitiveMutationRateLimiter, async (req, res) => {
   const user = await requireAuth(req, res);
   if (!user) return;
 
@@ -1651,11 +1772,11 @@ app.post("/api/auth/change-password", async (req, res) => {
         UserPassword: hashPassword(newPassword),
         ModifiedBy: dbUser.UserName?.substring(0, 15) || "SELF",
         ModifiedDate: new Date(),
-      } as any,
+      },
     });
 
     // Clear auth cookie so user must log in again with the new password
-    res.clearCookie(AUTH_COOKIE_NAME);
+    res.clearCookie(AUTH_COOKIE_NAME, AUTH_COOKIE_BASE);
 
     return res.json({ message: "Password changed successfully. Please log in again." });
   } catch (err) {
@@ -1731,7 +1852,7 @@ function normalizeCarcCode(rawCode: string) {
 }
 
 // Shared helper for Denials filters (used by /api/denials/search and /api/denials/summary)
-function buildDenialsBaseWhere(query: any) {
+function buildDenialsBaseWhere(query: Request["query"]): Prisma.ChargesReportDataWhereInput {
   const {
     fromDate,
     toDate,
@@ -1743,7 +1864,7 @@ function buildDenialsBaseWhere(query: any) {
     workedStatus
   } = query ?? {};
 
-  const where: any = {
+  const where: Prisma.ChargesReportDataWhereInput = {
     Deleted: "NO",
     AdjustmentCode: {
       not: null,
@@ -1753,7 +1874,7 @@ function buildDenialsBaseWhere(query: any) {
 
   // Date range on Date of Service
   if (typeof fromDate === "string" || typeof toDate === "string") {
-    const dosFilter: any = {};
+    const dosFilter: Prisma.DateTimeNullableFilter = {};
     if (typeof fromDate === "string" && fromDate.trim() !== "") {
       const d = new Date(fromDate);
       if (!Number.isNaN(d.getTime())) dosFilter.gte = d;
@@ -1807,7 +1928,7 @@ function buildDenialsBaseWhere(query: any) {
   const showPR =
     String(showPatientResponsibility ?? "").toLowerCase() === "true";
 
-  const and: any[] = [];
+  const and: Prisma.ChargesReportDataWhereInput[] = [];
 
   // When contractual adjustments are hidden, exclude common CO-45 style codes
   //if (!showCA) {
@@ -1836,7 +1957,7 @@ function buildDenialsBaseWhere(query: any) {
   return where;
 }
 
-function buildBaseWhere(query: any) {
+function buildBaseWhere(query: Request["query"]): Prisma.ChargesReportDataWhereInput {
   const {
     fromDate,
     toDate,
@@ -1847,14 +1968,14 @@ function buildBaseWhere(query: any) {
     showPatientResponsibility,
   } = query ?? {};
 
-  const where: any = {
+  const where: Prisma.ChargesReportDataWhereInput = {
     Deleted: "NO",
     
   };
 
   // Date range on Date of Service
   if (typeof fromDate === "string" || typeof toDate === "string") {
-    const dosFilter: any = {};
+    const dosFilter: Prisma.DateTimeNullableFilter = {};
     if (typeof fromDate === "string" && fromDate.trim() !== "") {
       const d = new Date(fromDate);
       if (!Number.isNaN(d.getTime())) dosFilter.gte = d;
@@ -1901,7 +2022,7 @@ function buildBaseWhere(query: any) {
   const showPR =
     String(showPatientResponsibility ?? "").toLowerCase() === "true";
 
-  const and: any[] = [];
+  const and: Prisma.ChargesReportDataWhereInput[] = [];
 
   // When contractual adjustments are hidden, exclude common CO-45 style codes
   //if (!showCA) {
@@ -2067,7 +2188,7 @@ async function getTopDenialReasons(limit: number = 10): Promise<TopDenialReason[
 async function getRecoveryPotential(): Promise<RecoveryPotential> {
   const highPriorityMatchers = ["61", "91", "120"];
 
-  const highPriorityOr: any[] = [{ ReviewNeeded: true }];
+  const highPriorityOr: Prisma.ChargesReportDataWhereInput[] = [{ ReviewNeeded: true }];
   for (const m of highPriorityMatchers) {
     highPriorityOr.push({ AgingText: { contains: m } });
     highPriorityOr.push({ Aging: { contains: m } });
@@ -2664,7 +2785,7 @@ type DenialRuleRecord = {
   isActive: boolean;
 };
 
-function mapDenialRuleRow(row: any): DenialRuleRecord {
+function mapDenialRuleRow(row: DenialRule): DenialRuleRecord {
   return {
     id: row.Id,
     carcCode: row.CarcCode,
@@ -2684,11 +2805,10 @@ app.get("/api/charges", async (req, res) => {
   if (!user) return;
 
   const { page, pageSize, search, status, reasonCode } = req.query;
+  const reasoncodeLower = req.query["reasoncode"];
   const reasonCodeQuery =
     (typeof reasonCode === "string" ? reasonCode : undefined) ??
-    (typeof (req.query as any).reasoncode === "string"
-      ? (req.query as any).reasoncode
-      : undefined);
+    (typeof reasoncodeLower === "string" ? reasoncodeLower : undefined);
 
   // If any pagination/filter query params are present, return a paginated response
   if (page || pageSize || search || status || reasonCodeQuery) {
@@ -2696,7 +2816,7 @@ app.get("/api/charges", async (req, res) => {
     const limit = Number(pageSize) > 0 ? Number(pageSize) : 25;
     const skip = (pageNum - 1) * limit;
 
-    const where: any = {};
+    const where: Prisma.ChargesReportDataWhereInput = {};
 
     // Status filter (denied vs paid)
     if (status === "denied") {
@@ -2811,12 +2931,12 @@ app.get("/api/nopaymentsduebypatient", async (req, res) => {
   if (!user) return;
 
   // Filter: Payment = 0, DueAmount > 0, DueBy = "Patient"
-  const where = {
+  const where: Prisma.ChargesReportDataWhereInput = {
     Deleted: "NO",
     Payment: 0,
     DueAmount: { gt: 0 },
-    DueBy: "Patient"
-  } as any;
+    DueBy: "Patient",
+  };
 
   try {
     const rows = await prisma.chargesReportData.findMany({
@@ -2858,13 +2978,12 @@ app.get("/api/charges/export", async (req, res) => {
   if (!user) return;
 
   const { search, status, reasonCode } = req.query;
+  const reasoncodeLower = req.query["reasoncode"];
   const reasonCodeQuery =
     (typeof reasonCode === "string" ? reasonCode : undefined) ??
-    (typeof (req.query as any).reasoncode === "string"
-      ? (req.query as any).reasoncode
-      : undefined);
+    (typeof reasoncodeLower === "string" ? reasoncodeLower : undefined);
 
-  const where: any = {
+  const where: Prisma.ChargesReportDataWhereInput = {
     Deleted: "NO",
   };
 
@@ -3020,8 +3139,7 @@ app.post("/api/medicate-availability-check", async (req, res) => {
     });
   } catch (err) {
     console.error("System ticket create failed:", err);
-    const msg = err instanceof Error ? err.message : String(err);
-    return res.status(500).json({ message: "Failed to create system ticket", error: msg });
+    return res.status(500).json({ message: "Failed to create system ticket", error: publicApiErrorDetail(err) });
   }
   const ticketId = ticketRow.Id;
 
@@ -3139,7 +3257,7 @@ app.post("/api/tickets", async (req, res) => {
     return res.status(201).json({ ok: true, ticketId, ticketNumber });
   } catch (e) {
     console.error("Error in POST /api/tickets:", e);
-    return res.status(500).json({ message: "Failed to create ticket", error: e instanceof Error ? e.message.slice(0, 400) : String(e) });
+    return res.status(500).json({ message: "Failed to create ticket", error: publicApiErrorDetail(e, 400) });
   }
 });
 
@@ -3156,8 +3274,9 @@ app.get("/api/tickets", async (req, res) => {
   const userId = Number(user.id);
   const isAdmin = user.positionId === 3;
   const isManager = user.positionId === 5;
+  const isBilling = user.positionId === 4;
 
-  if (!isAdmin && !isManager) {
+  if (!isAdmin && !isManager && !isBilling) {
     return res.status(403).json({ message: "Access denied" });
   }
 
@@ -3166,7 +3285,7 @@ app.get("/api/tickets", async (req, res) => {
 
     let assigneeTicketIds: number[] = [];
 
-    if (isManager) {
+    if (isManager || isBilling) {
       if (!Number.isFinite(userId)) {
         return res.status(403).json({ message: "Invalid user access" });
       }
@@ -3178,7 +3297,7 @@ app.get("/api/tickets", async (req, res) => {
       `;
 
       assigneeTicketIds = (aRows ?? [])
-        .map((r) => Number((r as any).TicketId))
+        .map((r) => Number(r.TicketId))
         .filter((n) => Number.isFinite(n));
     }
 
@@ -3205,8 +3324,8 @@ app.get("/api/tickets", async (req, res) => {
       `;
 
       for (const ar of allAssignees ?? []) {
-        const ticketId = Number((ar as any).TicketId);
-        const assignedUserId = Number((ar as any).UserId);
+        const ticketId = Number(ar.TicketId);
+        const assignedUserId = Number(ar.UserId);
 
         if (!Number.isFinite(ticketId) || !Number.isFinite(assignedUserId)) continue;
 
@@ -3256,11 +3375,9 @@ app.get("/api/tickets", async (req, res) => {
   } catch (err) {
     console.error("Error in GET /api/tickets:", err);
 
-    const msg = err instanceof Error ? err.message : String(err);
-
     return res.status(500).json({
       message: "Failed to load tickets",
-      error: msg,
+      error: publicApiErrorDetail(err),
     });
   }
 });
@@ -3419,7 +3536,7 @@ app.get("/api/tickets/:id", async (req, res) => {
     try {
       const assigneeCount = await prisma.systemTicketAssignee.count({ where: { TicketId: id } });
       if (assigneeCount === 0) {
-        await TicketService.ensureDenialManagersAfterOhidHandoff(prisma, id);
+        await TicketService.ensureManagerHandoffAssignees(prisma, id, ticketManagerPositionIdsFromEnv());
       }
     } catch (e) {
       console.warn("[Tickets] GET /api/tickets/:id handoff repair:", (e as Error)?.message ?? String(e));
@@ -3457,7 +3574,9 @@ app.get("/api/tickets/:id", async (req, res) => {
   let assignedUserIds = tableUserIds.slice();
 
   // Also merge denormalized CSV if present (some scripts populate ManagerIdsCsv).
-  const csv = String((row as any).ManagerIdsCsv ?? "").trim();
+  const csv = String(
+    (row as SystemTicket & { ManagerIdsCsv?: string | null }).ManagerIdsCsv ?? "",
+  ).trim();
   const csvIds = csv
     ? csv
         .split(",")
@@ -3629,7 +3748,14 @@ app.post("/api/tickets/:id/assign", async (req, res) => {
     user.email ||
     (Number.isFinite(authorId) ? `User ${authorId}` : "User");
 
-  const description = typeof (req.body as any)?.description === "string" ? (req.body as any).description.trim() : "";
+  const rawBody: unknown = req.body;
+  const description =
+    rawBody !== null &&
+    typeof rawBody === "object" &&
+    "description" in rawBody &&
+    typeof (rawBody as { description: unknown }).description === "string"
+      ? (rawBody as { description: string }).description.trim()
+      : "";
 
   try {
     await TicketService.replaceAssignees(prisma, id, assigneeIds, {
@@ -3660,8 +3786,7 @@ app.post("/api/tickets/:id/assign", async (req, res) => {
     return res.json({ ok: true });
   } catch (err) {
     console.error("Error in POST /api/tickets/:id/assign:", err);
-    const msg = err instanceof Error ? err.message : String(err);
-    return res.status(500).json({ message: "Failed to reassign ticket", error: msg });
+    return res.status(500).json({ message: "Failed to reassign ticket", error: publicApiErrorDetail(err) });
   }
 });
 
@@ -3817,8 +3942,7 @@ app.post("/api/tickets/:id/generate-description", async (req, res) => {
     return res.json({ description });
   } catch (err) {
     console.error("Error in POST /api/tickets/:id/generate-description:", err);
-    const msg = err instanceof Error ? err.message : String(err);
-    return res.status(500).json({ message: "Failed to generate description", error: msg.slice(0, 400) });
+    return res.status(500).json({ message: "Failed to generate description", error: publicApiErrorDetail(err, 400) });
   }
 });
 
@@ -4078,8 +4202,7 @@ async function handleTicketStatusUpdate(req: Request, res: Response) {
     return res.json({ ok: true, ticket: row });
   } catch (err) {
     console.error("Error in /api/tickets/:id/status:", err);
-    const msg = err instanceof Error ? err.message : String(err);
-    return res.status(500).json({ message: "Failed to update status", error: msg });
+    return res.status(500).json({ message: "Failed to update status", error: publicApiErrorDetail(err) });
   }
 }
 
@@ -4150,8 +4273,7 @@ app.post("/api/tickets/:id/writeoff/approve", async (req, res) => {
     return res.json({ ok: true, ticket: row });
   } catch (err) {
     console.error("Error in POST /api/tickets/:id/writeoff/approve:", err);
-    const msg = err instanceof Error ? err.message : String(err);
-    return res.status(500).json({ message: "Failed to approve write-off", error: msg });
+    return res.status(500).json({ message: "Failed to approve write-off", error: publicApiErrorDetail(err) });
   }
 });
 
@@ -4233,8 +4355,7 @@ app.post("/api/tickets/:id/writeoff/reject", async (req, res) => {
     return res.json({ ok: true, ticket: row });
   } catch (err) {
     console.error("Error in POST /api/tickets/:id/writeoff/reject:", err);
-    const msg = err instanceof Error ? err.message : String(err);
-    return res.status(500).json({ message: "Failed to reject write-off", error: msg });
+    return res.status(500).json({ message: "Failed to reject write-off", error: publicApiErrorDetail(err) });
   }
 });
 
@@ -4289,8 +4410,7 @@ async function postTicketUserMessage(req: Request, res: Response, ticketId: numb
     return res.status(201).json(row ?? {});
   } catch (err) {
     console.error("Error in POST ticket message:", err);
-    const msg = err instanceof Error ? err.message : String(err);
-    return res.status(500).json({ message: "Failed to add message", error: msg });
+    return res.status(500).json({ message: "Failed to add message", error: publicApiErrorDetail(err) });
   }
 }
 
@@ -4346,7 +4466,7 @@ app.delete("/api/tickets/:id", async (req, res) => {
     return res.json({ ok: true });
   } catch (e) {
     console.error("Error in DELETE /api/tickets/:id:", e);
-    return res.status(500).json({ message: "Failed to delete ticket", error: e instanceof Error ? e.message.slice(0, 400) : String(e) });
+    return res.status(500).json({ message: "Failed to delete ticket", error: publicApiErrorDetail(e, 400) });
   }
 });
 
@@ -4452,7 +4572,7 @@ app.put("/api/tickets/:id", async (req, res) => {
     return res.json({ ok: true });
   } catch (e) {
     console.error("Error in PUT /api/tickets/:id:", e);
-    return res.status(500).json({ message: "Failed to update ticket", error: e instanceof Error ? e.message.slice(0, 400) : String(e) });
+    return res.status(500).json({ message: "Failed to update ticket", error: publicApiErrorDetail(e, 400) });
   }
 });
 
@@ -4583,8 +4703,7 @@ app.post("/api/tickets/:id/notes", async (req, res) => {
     return res.status(201).json({ ok: true });
   } catch (err) {
     console.error("Error in POST /api/tickets/:id/notes:", err);
-    const msg = err instanceof Error ? err.message : String(err);
-    return res.status(500).json({ message: "Failed to save note", error: msg.slice(0, 400) });
+    return res.status(500).json({ message: "Failed to save note", error: publicApiErrorDetail(err, 400) });
   }
 });
 
@@ -4694,7 +4813,7 @@ app.post(
       console.error("[Tickets] ensureSystemTicketAttachmentTable (POST attachments):", msg);
       return res.status(500).json({
         message: "Could not create attachment storage. Ensure the database user can create tables, or run script/migrations/2026-05-04-system-ticket-attachment.sql.",
-        error: msg.slice(0, 400),
+        error: publicApiErrorDetail(e, 400),
       });
     }
 
@@ -4723,7 +4842,9 @@ app.post(
         await uploadToS3({ key: s3Key, body: f.buffer, contentType: mime || "application/octet-stream" });
 
         // Store the S3 key as FileUrl — resolved to a pre-signed URL on GET
-        const inserted = await prisma.$queryRaw<{ Id: number }[]>`
+        let inserted: { Id: number }[];
+        try {
+          inserted = await prisma.$queryRaw<{ Id: number }[]>`
           INSERT INTO dbo.SystemTicketAttachment (TicketId, FileName, FileUrl, FileType, SourceStep, UploadedById, MetadataJson)
           OUTPUT INSERTED.Id AS Id
           VALUES (
@@ -4736,6 +4857,14 @@ app.post(
             NULL
           )
         `;
+        } catch (dbErr) {
+          try {
+            await deleteFromS3(s3Key);
+          } catch (compErr) {
+            console.error("[Tickets] S3 compensation failed after DB error:", s3Key, compErr);
+          }
+          throw dbErr;
+        }
         const newId = inserted?.[0]?.Id;
         const signedUrl = await getPresignedUrl(s3Key);
         outRows.push({
@@ -4757,7 +4886,7 @@ app.post(
         const top = err instanceof Error ? err.message : String(err);
         const combined = `${top} ${metaMsg}`;
         console.error("POST /api/tickets/:id/attachments:", err);
-        return res.status(500).json({ message: "Failed to save attachment", error: combined.slice(0, 500) });
+        return res.status(500).json({ message: "Failed to save attachment", error: publicApiErrorDetail(combined, 500) });
       }
     }
 
@@ -4777,6 +4906,7 @@ app.post(
 // Auth: X-Playwright-Key header must match PLAYWRIGHT_UPLOAD_KEY in .env (no user session required).
 app.post(
   "/api/internal/tickets/by-workflow/:workflowId/attachments",
+  internalPlaywrightUploadRateLimiter,
   (req, res, next) => {
     ticketAttachmentUpload.array("files", 5)(req, res, (err: unknown) => {
       if (!err) return next();
@@ -4820,7 +4950,7 @@ app.post(
       console.error("[Tickets] ensureSystemTicketAttachmentTable (playwright upload):", msg);
       return res.status(500).json({
         message: "Could not create attachment storage.",
-        error: msg.slice(0, 400),
+        error: publicApiErrorDetail(e, 400),
       });
     }
 
@@ -4839,7 +4969,9 @@ app.post(
 
       try {
         await uploadToS3({ key: s3Key, body: f.buffer, contentType: mime });
-        const inserted = await prisma.$queryRaw<{ Id: number }[]>`
+        let inserted: { Id: number }[];
+        try {
+          inserted = await prisma.$queryRaw<{ Id: number }[]>`
           INSERT INTO dbo.SystemTicketAttachment (TicketId, FileName, FileUrl, FileType, SourceStep, UploadedById, MetadataJson)
           OUTPUT INSERTED.Id AS Id
           VALUES (
@@ -4852,6 +4984,14 @@ app.post(
             NULL
           )
         `;
+        } catch (dbErr) {
+          try {
+            await deleteFromS3(s3Key);
+          } catch (compErr) {
+            console.error("[Tickets] Playwright upload: S3 compensation failed after DB error:", s3Key, compErr);
+          }
+          throw dbErr;
+        }
         const newId = inserted?.[0]?.Id;
         const signedUrl = await getPresignedUrl(s3Key);
         outRows.push({
@@ -4868,7 +5008,7 @@ app.post(
       } catch (err) {
         console.error("POST /api/internal/tickets/by-workflow/:workflowId/attachments:", err);
         const top = err instanceof Error ? err.message : String(err);
-        return res.status(500).json({ message: "Failed to save attachment", error: top.slice(0, 500) });
+        return res.status(500).json({ message: "Failed to save attachment", error: publicApiErrorDetail(err, 500) });
       }
     }
 
@@ -5006,6 +5146,26 @@ app.post("/api/notifications/read-all", async (req, res) => {
   }
 });
 
+function messageFromUnknown(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === "string") return err;
+  return String(err);
+}
+
+/** Extract `history.events` from Temporal `getWorkflowExecutionHistory` response shapes. */
+function temporalHistoryRawEvents(historyResp: unknown): unknown[] {
+  if (historyResp === null || typeof historyResp !== "object") return [];
+  const history = (historyResp as Record<string, unknown>).history;
+  if (history === null || typeof history !== "object") return [];
+  const events = (history as Record<string, unknown>).events;
+  return Array.isArray(events) ? events : [];
+}
+
+function temporalHistoryErrorForClient(historyResp: unknown): unknown {
+  if (historyResp === null || typeof historyResp !== "object") return null;
+  return (historyResp as Record<string, unknown>).error ?? null;
+}
+
 // --- Temporal (workflow history) ---
 let temporalConnectionPromise: Promise<Connection> | null = null;
 let temporalClientPromise: Promise<WorkflowClient> | null = null;
@@ -5035,7 +5195,7 @@ async function getTemporalClient() {
   return temporalClientPromise;
 }
 
-async function fetchTemporalHistoryRaw(workflowId: string, runId?: string): Promise<any> {
+async function fetchTemporalHistoryRaw(workflowId: string, runId?: string): Promise<unknown> {
   const connection = getTemporalConnection();
 
   return await connection.workflowService.getWorkflowExecutionHistory({
@@ -5047,25 +5207,28 @@ async function fetchTemporalHistoryRaw(workflowId: string, runId?: string): Prom
   } as any);
 }
 
-/** Activity names from Temporal may include package paths or different casing. */
-function isOhidNonEncounterActivityType(activityType: string | null | undefined): boolean {
-  const n = String(activityType ?? "");
-  return n.length > 0 && /ohidAddNonEncounterTask/i.test(n);
+/** Decode first payload in Temporal `Payloads` protobuf (base64 JSON), or null. */
+function decodeTemporalPayloadDataPayloads(payloads: unknown): unknown | null {
+  try {
+    if (!Array.isArray(payloads) || payloads.length === 0) return null;
+    const data = (payloads[0] as { data?: unknown })?.data;
+    if (data == null) return null;
+    const json = Buffer.from(String(data), "base64").toString("utf8");
+    return JSON.parse(json) as unknown;
+  } catch {
+    return null;
+  }
 }
 
-function temporalActivitiesShowOhidNonEncounterCompleted(
-  activities: Array<{ activityType: string | null; status: string }>,
-): boolean {
-  return activities.some((a) => isOhidNonEncounterActivityType(a.activityType) && a.status === "COMPLETED");
-}
-
-function deriveTicketStateFromTemporalHistory(historyResp: any): {
+function deriveTicketStateFromTemporalHistory(historyResp: unknown): {
   stepName: string | null;
   closeEventType: string | null;
-  finalTaskCompleted: boolean;
+  activities: Array<{ activityType: string | null; status: string }>;
+  workflowResult: unknown | null;
+  workflowStartInput: unknown | null;
 } {
-  const rawEvents = ((historyResp as any)?.history?.events ?? []) as any[];
-  const plainEvents: any[] = JSON.parse(JSON.stringify(rawEvents));
+  const rawEvents = temporalHistoryRawEvents(historyResp);
+  const plainEvents: unknown[] = jsonCloneWithBigInt(rawEvents);
 
   const NUMERIC_EVENT_TYPE: Record<string, string> = {
     "1": "WORKFLOW_EXECUTION_STARTED",
@@ -5108,10 +5271,27 @@ function deriveTicketStateFromTemporalHistory(historyResp: any): {
 
   const activitiesByScheduled = new Map<number, { activityType: string | null; status: string }>();
   let closeEventType: string | null = null;
+  let workflowResult: unknown | null = null;
+  let workflowStartInput: unknown | null = null;
 
   for (const e of plainEvents) {
-    const type = normalizeEventType((e as any)?.eventType);
-    const resolveAttrs = (field: string): any => (e as any)?.[field] ?? {};
+    const ev =
+      e !== null && typeof e === "object" ? (e as Record<string, unknown>) : null;
+    const type = normalizeEventType(ev?.eventType);
+    const resolveAttrs = (field: string): Record<string, unknown> => {
+      const v = ev?.[field];
+      return v !== null && typeof v === "object" ? (v as Record<string, unknown>) : {};
+    };
+
+    if (type === "WORKFLOW_EXECUTION_STARTED") {
+      const attrs = resolveAttrs("workflowExecutionStartedEventAttributes");
+      const inputWrap =
+        attrs.input !== null && typeof attrs.input === "object"
+          ? (attrs.input as { payloads?: unknown })
+          : null;
+      const decodedStart = decodeTemporalPayloadDataPayloads(inputWrap?.payloads ?? []);
+      if (decodedStart !== null) workflowStartInput = decodedStart;
+    }
 
     if (
       type === "WORKFLOW_EXECUTION_COMPLETED" ||
@@ -5121,13 +5301,32 @@ function deriveTicketStateFromTemporalHistory(historyResp: any): {
       type === "WORKFLOW_EXECUTION_CANCELED"
     ) {
       closeEventType = type;
+      if (type === "WORKFLOW_EXECUTION_COMPLETED") {
+        const attrs = resolveAttrs("workflowExecutionCompletedEventAttributes");
+        const resultWrap =
+          attrs.result !== null && typeof attrs.result === "object"
+            ? (attrs.result as { payloads?: unknown })
+            : null;
+        const decoded = decodeTemporalPayloadDataPayloads(resultWrap?.payloads ?? []);
+        if (decoded !== null) workflowResult = decoded;
+      }
     }
 
     if (type === "ACTIVITY_TASK_SCHEDULED") {
       const a = resolveAttrs("activityTaskScheduledEventAttributes");
-      const scheduledEventId = Number((e as any).eventId);
+      const scheduledEventId = Number(ev?.eventId);
+      const atRaw = a.activityType;
       const activityTypeName =
-        a?.activityType?.name ?? a?.activityType ?? a?.activityTypeName ?? null;
+        atRaw !== null &&
+        typeof atRaw === "object" &&
+        "name" in atRaw &&
+        typeof (atRaw as { name: unknown }).name === "string"
+          ? (atRaw as { name: string }).name
+          : typeof atRaw === "string"
+            ? atRaw
+            : typeof a.activityTypeName === "string"
+              ? a.activityTypeName
+              : null;
       activitiesByScheduled.set(scheduledEventId, {
         activityType: typeof activityTypeName === "string" ? activityTypeName : null,
         status: "SCHEDULED",
@@ -5152,6 +5351,18 @@ function deriveTicketStateFromTemporalHistory(historyResp: any): {
       const act = activitiesByScheduled.get(scheduledEventId);
       if (act) act.status = "FAILED";
     }
+    if (type === "ACTIVITY_TASK_TIMED_OUT") {
+      const a = resolveAttrs("activityTaskTimedOutEventAttributes");
+      const scheduledEventId = Number(a?.scheduledEventId);
+      const act = activitiesByScheduled.get(scheduledEventId);
+      if (act) act.status = "TIMED_OUT";
+    }
+    if (type === "ACTIVITY_TASK_CANCELED") {
+      const a = resolveAttrs("activityTaskCanceledEventAttributes");
+      const scheduledEventId = Number(a?.scheduledEventId);
+      const act = activitiesByScheduled.get(scheduledEventId);
+      if (act) act.status = "CANCELED";
+    }
   }
 
   const activities = Array.from(activitiesByScheduled.entries())
@@ -5162,9 +5373,7 @@ function deriveTicketStateFromTemporalHistory(historyResp: any): {
   const lastCompleted = [...activities].reverse().find((a) => a.status === "COMPLETED");
   const stepName = running?.activityType ?? lastCompleted?.activityType ?? null;
 
-  const finalTaskCompleted = temporalActivitiesShowOhidNonEncounterCompleted(activities);
-
-  return { stepName, closeEventType, finalTaskCompleted };
+  return { stepName, closeEventType, activities, workflowResult, workflowStartInput };
 }
 
 let managerIdleEscalationStarted = false;
@@ -5223,7 +5432,7 @@ function startTemporalTicketSyncLoop() {
         if (!workflowId) continue;
         // WRITE_OFF is a manual lifecycle gate (pending admin approval); never overwrite from Temporal.
         if (normalizeLegacyTicketStatus(t.Status) === "WRITE_OFF") continue;
-        let historyResp: any;
+        let historyResp: unknown;
         try {
           historyResp = await fetchTemporalHistoryRaw(workflowId, t.TemporalRunId ?? undefined);
         } catch (e) {
@@ -5231,7 +5440,7 @@ function startTemporalTicketSyncLoop() {
           continue;
         }
 
-        const { stepName, closeEventType, finalTaskCompleted } =
+        const { stepName, closeEventType, activities, workflowResult, workflowStartInput } =
           deriveTicketStateFromTemporalHistory(historyResp);
 
         let nextStatus = t.Status;
@@ -5277,15 +5486,23 @@ function startTemporalTicketSyncLoop() {
           }
         }
 
-        // When automation completes, merge manager assignees + notifications (idempotent).
-        if (finalTaskCompleted && closeEventType === "WORKFLOW_EXECUTION_COMPLETED") {
-          await TicketService.ensureDenialManagersAfterOhidHandoff(prisma, t.Id);
-          void generateAndSaveTicketDescription(t.Id);
+        // Workflow ticket unchanged; billing team gets a separate summary ticket (PositionId 4 assignees).
+        if (closeEventType === "WORKFLOW_EXECUTION_COMPLETED") {
+          try {
+            await TicketService.ensureOhidBillingSummaryTicket(prisma, t.Id, {
+              activities,
+              closeEventType,
+              workflowResult,
+              workflowStartInput,
+            });
+          } catch (repErr) {
+            console.warn("[Tickets] ensureOhidBillingSummaryTicket:", messageFromUnknown(repErr));
+          }
         }
       }
     } catch (e) {
       // Keep loop resilient; log once in a while.
-      console.warn("[Tickets] Temporal sync loop error:", (e as any)?.message ?? String(e));
+      console.warn("[Tickets] Temporal sync loop error:", messageFromUnknown(e));
     }
   }, intervalMs);
 }
@@ -5302,15 +5519,15 @@ app.get("/api/temporal/workflows/:workflowId/history", async (req, res) => {
     const client = await getTemporalClient();
     const handle = client.getHandle(workflowId, runId);
     // `fetchHistory()` appears to return empty in some environments; prefer direct gRPC call.
-    let historyResp: any = null;
+    let historyResp: unknown = null;
     try {
       historyResp = await fetchTemporalHistoryRaw(workflowId, runId);
     } catch (e) {
       console.error("Temporal getWorkflowExecutionHistory failed:", e);
-      historyResp = { error: (e as any)?.message ?? String(e) };
+      historyResp = { error: messageFromUnknown(e) };
     }
 
-    const rawEvents = ((historyResp as any)?.history?.events ?? []) as any[];
+    const rawEvents = temporalHistoryRawEvents(historyResp);
     console.log(`[Temporal] workflowId=${workflowId} rawEvents.length=${rawEvents.length}`);
 
     // Temporal gRPC returns timestamps as protobuf Timestamp objects:
@@ -5319,9 +5536,12 @@ app.get("/api/temporal/workflows/:workflowId/history", async (req, res) => {
       if (!value) return null;
       // Handle protobuf Timestamp: { seconds, nanos }
       if (typeof value === "object" && "seconds" in (value as object)) {
-        const secs = Number((value as any).seconds);
+        const ts = value as Record<string, unknown>;
+        const secs = Number(ts.seconds);
         if (Number.isNaN(secs)) return null;
-        const ms = secs * 1000 + Math.floor(((value as any).nanos ?? 0) / 1e6);
+        const nanosRaw = ts.nanos;
+        const nanos = typeof nanosRaw === "number" ? nanosRaw : Number(nanosRaw) || 0;
+        const ms = secs * 1000 + Math.floor(nanos / 1e6);
         return new Date(ms).toISOString();
       }
       if (value instanceof Date) {
@@ -5336,7 +5556,7 @@ app.get("/api/temporal/workflows/:workflowId/history", async (req, res) => {
     // protobuf.js returns enum fields as NUMERIC integers when accessed as JS properties.
     // JSON.stringify/toJSON converts them to strings, but direct property access gives numbers.
     // Solution: force a plain JSON round-trip so all values are the serialized string forms.
-    const plainEvents: any[] = JSON.parse(JSON.stringify(rawEvents));
+    const plainEvents: any[] = jsonCloneWithBigInt(rawEvents);
 
     // Correct Temporal proto EventType enum values (temporal.api.enums.v1.EventType)
     const NUMERIC_EVENT_TYPE: Record<string, string> = {
@@ -5409,6 +5629,9 @@ app.get("/api/temporal/workflows/:workflowId/history", async (req, res) => {
       }
     };
 
+    let workflowCompletionPayload: unknown | null = null;
+    let workflowStartInputPayload: unknown | null = null;
+
     for (const e of plainEvents) {
       const t = safeIso(e?.eventTime);
       const type = normalizeEventType(e?.eventType);
@@ -5421,6 +5644,9 @@ app.get("/api/temporal/workflows/:workflowId/history", async (req, res) => {
 
       if (type === "WORKFLOW_EXECUTION_STARTED") {
         workflow.startedAt = t;
+        const startedAttrs = resolveAttrs("workflowExecutionStartedEventAttributes");
+        const decodedStart = decodePayload(startedAttrs?.input?.payloads ?? []);
+        if (decodedStart !== null) workflowStartInputPayload = decodedStart;
       }
       if (
         type === "WORKFLOW_EXECUTION_COMPLETED" ||
@@ -5437,6 +5663,7 @@ app.get("/api/temporal/workflows/:workflowId/history", async (req, res) => {
           const attrs = resolveAttrs("workflowExecutionCompletedEventAttributes");
           const decoded = decodePayload(attrs?.result?.payloads ?? []);
           if (decoded !== null) {
+            workflowCompletionPayload = decoded;
             console.log("[Temporal] workflow result decoded:", JSON.stringify(decoded).slice(0, 400));
             // Try every known path where `message` can live in the result
             workflow.resultMessage =
@@ -5551,7 +5778,6 @@ app.get("/api/temporal/workflows/:workflowId/history", async (req, res) => {
         let nextStatus: string | null = null;
         let nextAutomation: string | null = null;
         let nextError: string | null | undefined = undefined;
-        const finalTaskCompleted = temporalActivitiesShowOhidNonEncounterCompleted(activities);
 
         if (!skipLifecycleSync) {
           if (workflow.closeEventType) {
@@ -5594,18 +5820,25 @@ app.get("/api/temporal/workflows/:workflowId/history", async (req, res) => {
           }
         }
 
-        // Merge manager assignees + notifications when automation completes (idempotent).
-        if (
-          !skipLifecycleSync &&
-          finalTaskCompleted &&
-          workflow.closeEventType === "WORKFLOW_EXECUTION_COMPLETED"
-        ) {
-          await TicketService.ensureDenialManagersAfterOhidHandoff(prisma, ticket.Id);
-          void generateAndSaveTicketDescription(ticket.Id);
+        // Separate billing-summary ticket; parent denial ticket assignees unchanged.
+        if (!skipLifecycleSync && workflow.closeEventType === "WORKFLOW_EXECUTION_COMPLETED") {
+          try {
+            await TicketService.ensureOhidBillingSummaryTicket(prisma, ticket.Id, {
+              activities: activities.map((a) => ({
+                activityType: typeof a.activityType === "string" ? a.activityType : null,
+                status: typeof a.status === "string" ? a.status : String(a.status ?? ""),
+              })),
+              closeEventType: workflow.closeEventType ?? null,
+              workflowResult: workflowCompletionPayload,
+              workflowStartInput: workflowStartInputPayload,
+            });
+          } catch (repErr) {
+            console.warn("[Tickets] ensureOhidBillingSummaryTicket (history fetch):", messageFromUnknown(repErr));
+          }
         }
       }
     } catch (e) {
-      console.warn("[Tickets] Failed to sync ticket from Temporal history:", (e as any)?.message ?? String(e));
+      console.warn("[Tickets] Failed to sync ticket from Temporal history:", messageFromUnknown(e));
     }
 
     return res.json({
@@ -5614,9 +5847,9 @@ app.get("/api/temporal/workflows/:workflowId/history", async (req, res) => {
       workflow,
       activities,
       events,
-      historyError: (historyResp as any)?.error ?? null,
+      historyError: temporalHistoryErrorForClient(historyResp),
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("Error fetching Temporal history:", err);
     return res.status(500).json({ message: "Failed to fetch workflow history" });
   }
@@ -5689,7 +5922,7 @@ app.get("/api/charges/:id/notes", async (req, res) => {
   }
 
   try {
-    const notes = await (prisma as any).chargeNote.findMany({
+    const notes = await prisma.chargeNote.findMany({
       where: { ChargeReportDataId: BigInt(id) },
       orderBy: { CreatedDate: "desc" },
     });
@@ -5727,7 +5960,7 @@ app.post("/api/charges/:id/notes", async (req, res) => {
       return res.status(404).json({ message: "Charge not found" });
     }
 
-    const created = await (prisma as any).chargeNote.create({
+    const created = await prisma.chargeNote.create({
       data: {
         ChargeReportDataId: charge.Id,
         Note: note.trim(),
@@ -5737,7 +5970,7 @@ app.post("/api/charges/:id/notes", async (req, res) => {
             : null,
         CreatedBy: (user.email ?? "SYSTEM").substring(0, 15),
         CreatedDate: new Date(),
-      } as any,
+      },
     });
 
     return res.status(201).json(created);
@@ -5766,7 +5999,7 @@ app.patch("/api/charge-notes/:id", async (req, res) => {
     return res.status(400).json({ message: "No updatable fields provided" });
   }
 
-  const data: any = {
+  const data: Prisma.ChargeNoteUpdateInput = {
     ModifiedBy: (user.email ?? "SYSTEM").substring(0, 15),
     ModifiedDate: new Date(),
   };
@@ -5784,15 +6017,15 @@ app.patch("/api/charge-notes/:id", async (req, res) => {
   }
 
   try {
-    const updated = await (prisma as any).chargeNote.update({
+    const updated = await prisma.chargeNote.update({
       where: { Id: id },
       data,
     });
 
     return res.json(updated);
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("Error in PATCH /api/charge-notes/:id:", err);
-    if (err?.code === "P2025") {
+    if (prismaClientErrorCode(err) === "P2025") {
       return res.status(404).json({ message: "Charge note not found" });
     }
     return res.status(500).json({ message: "Failed to update charge note" });
@@ -5810,14 +6043,14 @@ app.delete("/api/charge-notes/:id", async (req, res) => {
   }
 
   try {
-    await (prisma as any).chargeNote.delete({
+    await prisma.chargeNote.delete({
       where: { Id: id },
     });
 
     return res.status(204).end();
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("Error in DELETE /api/charge-notes/:id:", err);
-    if (err?.code === "P2025") {
+    if (prismaClientErrorCode(err) === "P2025") {
       return res.status(404).json({ message: "Charge note not found" });
     }
     return res.status(500).json({ message: "Failed to delete charge note" });
@@ -5874,7 +6107,7 @@ app.get("/api/carc", async (req, res) => {
     const limit = Number(pageSize) > 0 ? Number(pageSize) : 50;
     const skip = (pageNum - 1) * limit;
 
-    const where: any = {};
+    const where: Prisma.ConfigAdjustmentReasonCodeWhereInput = {};
 
     if (typeof search === "string" && search.trim() !== "") {
       const q = search.trim();
@@ -5991,7 +6224,7 @@ app.get("/api/carc/all", async (req, res) => {
     console.error("Error in /api/carc/all:", err);
     return res
       .status(500)
-      .json({ message: "Failed to load CARC codes", error: String(err) });
+      .json({ message: "Failed to load CARC codes", error: publicApiErrorDetail(err) });
   }
 });
 
@@ -6066,12 +6299,13 @@ app.post("/api/carc", async (req, res) => {
       isActive: activeFlag !== 0,
       sourceVersion: sourceVersion || "CUSTOM",
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("Error in POST /api/carc:", err);
 
     // Handle duplicate key (CARC already exists) with a clear, user-friendly error
-    const isPrismaKnown = err?.code === "P2010" || err?.code === "P2002";
-    const sqlCode: string | undefined = err?.meta?.code;
+    const code = prismaClientErrorCode(err);
+    const isPrismaKnown = code === "P2010" || code === "P2002";
+    const sqlCode = prismaClientMetaSqlCode(err);
     if (isPrismaKnown && sqlCode === "2627") {
       // 2627 = SQL Server unique key violation
       return res.status(409).json({
@@ -6080,11 +6314,10 @@ app.post("/api/carc", async (req, res) => {
       });
     }
 
-    const message =
-      err instanceof Error && err.message
-        ? `Failed to save CARC code: ${err.message}`
-        : "Failed to save CARC code due to an unexpected error.";
-    return res.status(500).json({ message });
+    return res.status(500).json({
+      message: "Failed to save CARC code",
+      error: publicApiErrorDetail(err),
+    });
   }
 });
 
@@ -6168,7 +6401,7 @@ app.get("/api/rarc", async (req, res) => {
     const limit = Number(pageSize) > 0 ? Number(pageSize) : 50;
     const skip = (pageNum - 1) * limit;
 
-    const where: any = {};
+    const where: Prisma.ConfigERARemarkCodesWhereInput = {};
 
     if (typeof search === "string" && search.trim() !== "") {
       const q = search.trim();
@@ -6569,7 +6802,7 @@ app.get("/api/denial-rules", async (req, res) => {
       ? category
       : "";
 
-  const where: any = {};
+  const where: Prisma.DenialRuleWhereInput = {};
 
   if (q) {
     where.OR = [
@@ -6591,7 +6824,7 @@ app.get("/api/denial-rules", async (req, res) => {
   }
 
   try {
-    const allRows = await (prisma as any).denialRule.findMany({
+    const allRows = await prisma.denialRule.findMany({
       where,
       orderBy: { Id: "asc" },
     });
@@ -6654,7 +6887,7 @@ app.post("/api/denial-rules", async (req, res) => {
   }
 
   try {
-    const created = await (prisma as any).denialRule.create({
+    const created = await prisma.denialRule.create({
       data: {
         CarcCode: carcCode,
         RarcCode:
@@ -6702,7 +6935,7 @@ app.patch("/api/denial-rules/:id", async (req, res) => {
   const body = req.body ?? {};
 
   try {
-    const current = await (prisma as any).denialRule.findUnique({
+    const current = await prisma.denialRule.findUnique({
       where: { Id: id },
     });
 
@@ -6710,7 +6943,7 @@ app.patch("/api/denial-rules/:id", async (req, res) => {
       return res.status(404).json({ message: "Denial rule not found" });
     }
 
-    const updated = await (prisma as any).denialRule.update({
+    const updated = await prisma.denialRule.update({
       where: { Id: id },
       data: {
         CarcCode:
@@ -6774,7 +7007,7 @@ app.delete("/api/denial-rules/:id", async (req, res) => {
   }
 
   try {
-    const existing = await (prisma as any).denialRule.findUnique({
+    const existing = await prisma.denialRule.findUnique({
       where: { Id: id },
     });
 
@@ -6782,7 +7015,7 @@ app.delete("/api/denial-rules/:id", async (req, res) => {
       return res.status(404).json({ message: "Denial rule not found" });
     }
 
-    await (prisma as any).denialRule.delete({
+    await prisma.denialRule.delete({
       where: { Id: id },
     });
     return res.status(204).end();
@@ -6802,7 +7035,7 @@ app.get("/api/denials/summary", async (req, res) => {
     
 
     // Actual denials (non-patient-responsibility) - Denial = Yes, exclude PR group
-    const actualWhere: any = {
+    const actualWhere: Prisma.ChargesReportDataWhereInput = {
       ...baseWhere,
       Denial: "Yes",
       Deleted:"NO",
@@ -6813,7 +7046,7 @@ app.get("/api/denials/summary", async (req, res) => {
       //OR: [{ ReasonCode1: null }, { NOT: { ReasonCode1: { startsWith: "PR" } } }],
     };
 
-    const patientRespWhere: any = {
+    const patientRespWhere: Prisma.ChargesReportDataWhereInput = {
       ...baseWhere,
       Denial: "Yes",
       Deleted:"NO",
@@ -6872,11 +7105,14 @@ app.get("/api/denials/summary", async (req, res) => {
     let avgResolutionDays = 0;
     const reasonCounts: Record<string, { count: number; description: string }> = {};
 
-    const toDateValue = (value: any): Date | null => {
-      if (!value) return null;
+    const toDateValue = (value: unknown): Date | null => {
+      if (value == null || value === "") return null;
       if (value instanceof Date) return value;
-      const d = new Date(value as any);
-      return Number.isNaN(d.getTime()) ? null : d;
+      if (typeof value === "string" || typeof value === "number") {
+        const d = new Date(value);
+        return Number.isNaN(d.getTime()) ? null : d;
+      }
+      return null;
     };
 
     if (resolutionSample.length > 0) {
@@ -6967,14 +7203,14 @@ app.get("/api/nopayments/search", async (req, res) => {
   const { page, pageSize } = req.query;
 
   // Base filters + only denied claims (DueBy not blank and not Patient)
-  const where = {
+  const where: Prisma.ChargesReportDataWhereInput = {
     ...buildDenialsBaseWhere(req.query),    
     Denial: "Yes",    
     DueBy: {
       not: null,
       notIn: ["", "Patient", "patient", "PATIENT"]
     }
-  } as any;
+  };
 
   try {
     const tStart = Date.now();
@@ -7041,7 +7277,7 @@ app.get("/api/nopaymentsposted/search", async (req, res) => {
   const { page, pageSize } = req.query;
 
   // Base filters + only denied claims
-  const where = {
+  const where: Prisma.ChargesReportDataWhereInput = {
     ...buildBaseWhere(req.query),        
     DueBy: {
       not: null,
@@ -7050,7 +7286,7 @@ app.get("/api/nopaymentsposted/search", async (req, res) => {
     PaymentReceived:"No",
     Deleted:"NO",
     DueAmount: { gt: 0 }  
-  } as any;
+  };
 
   try {
     const tStart = Date.now();
@@ -7124,10 +7360,10 @@ app.get("/api/denials/search", async (req, res) => {
   const skip = (pageNum - 1) * limit;
 
   // Base filters + only denied claims
-  const where = {
+  const where: Prisma.ChargesReportDataWhereInput = {
     ...buildDenialsBaseWhere(req.query),
     Denial: "Yes",
-  } as any;
+  };
 
   try {
     const tStart = Date.now();
@@ -7203,6 +7439,15 @@ type LlmSettings = {
   temperature: number;
   maxTokens: number;
   systemPrompt: string | null;
+};
+
+/** Single-row SELECT aliases from `dbo.LlmSettings` in `getActiveLlmSettings` (SQL Server runtime types vary). */
+type LlmSettingsDbRow = {
+  provider: unknown;
+  model: unknown;
+  temperature: unknown;
+  maxTokens: unknown;
+  systemPrompt: unknown;
 };
 
 async function ensureLlmSettingsTableExists(): Promise<void> {
@@ -7445,6 +7690,78 @@ function maskApiKeyForLogs(key: string): string {
   return `${k.slice(0, 4)}…${k.slice(-4)}`;
 }
 
+const DEFAULT_LLM_UPSTREAM_FETCH_TIMEOUT_MS = 120_000;
+const MIN_LLM_UPSTREAM_FETCH_TIMEOUT_MS = 5_000;
+const MAX_LLM_UPSTREAM_FETCH_TIMEOUT_MS = 600_000;
+
+/** AbortSignal for OpenAI / Anthropic / Google API `fetch` (avoids indefinitely hung upstream calls). */
+function llmUpstreamFetchSignal(): AbortSignal {
+  const raw = envPositiveInt("LLM_UPSTREAM_FETCH_TIMEOUT_MS", DEFAULT_LLM_UPSTREAM_FETCH_TIMEOUT_MS);
+  const ms = Math.min(
+    Math.max(raw, MIN_LLM_UPSTREAM_FETCH_TIMEOUT_MS),
+    MAX_LLM_UPSTREAM_FETCH_TIMEOUT_MS,
+  );
+  return AbortSignal.timeout(ms);
+}
+
+/** Read `{ error: { message?: string } | string }` from vendor JSON error bodies. */
+function vendorApiErrorMessage(errBody: unknown): string | undefined {
+  if (errBody === null || typeof errBody !== "object") return undefined;
+  const e = (errBody as Record<string, unknown>).error;
+  if (typeof e === "string") return e;
+  if (e !== null && typeof e === "object" && "message" in e) {
+    const m = (e as Record<string, unknown>).message;
+    return typeof m === "string" ? m : undefined;
+  }
+  return undefined;
+}
+
+function openaiChatCompletionText(d: unknown): string {
+  if (d === null || typeof d !== "object") return "";
+  const choices = (d as Record<string, unknown>).choices;
+  if (!Array.isArray(choices) || choices.length === 0) return "";
+  const c0 = choices[0];
+  if (c0 === null || typeof c0 !== "object") return "";
+  const message = (c0 as Record<string, unknown>).message;
+  if (message === null || typeof message !== "object") return "";
+  const content = (message as Record<string, unknown>).content;
+  return typeof content === "string" ? content.trim() : "";
+}
+
+function openaiChatCompletionTotalTokens(d: unknown): number {
+  if (d === null || typeof d !== "object") return 0;
+  const usage = (d as Record<string, unknown>).usage;
+  if (usage === null || typeof usage !== "object") return 0;
+  const t = (usage as Record<string, unknown>).total_tokens;
+  return typeof t === "number" && Number.isFinite(t) ? t : 0;
+}
+
+function anthropicMessagesText(d: unknown): string {
+  if (d === null || typeof d !== "object") return "";
+  const content = (d as Record<string, unknown>).content;
+  if (!Array.isArray(content) || content.length === 0) return "";
+  const block = content[0];
+  if (block === null || typeof block !== "object") return "";
+  const text = (block as Record<string, unknown>).text;
+  return typeof text === "string" ? text.trim() : "";
+}
+
+function googleGenerateContentText(d: unknown): string {
+  if (d === null || typeof d !== "object") return "";
+  const candidates = (d as Record<string, unknown>).candidates;
+  if (!Array.isArray(candidates) || candidates.length === 0) return "";
+  const c0 = candidates[0];
+  if (c0 === null || typeof c0 !== "object") return "";
+  const content = (c0 as Record<string, unknown>).content;
+  if (content === null || typeof content !== "object") return "";
+  const parts = (content as Record<string, unknown>).parts;
+  if (!Array.isArray(parts) || parts.length === 0) return "";
+  const p0 = parts[0];
+  if (p0 === null || typeof p0 !== "object") return "";
+  const text = (p0 as Record<string, unknown>).text;
+  return typeof text === "string" ? text.trim() : "";
+}
+
 /**
  * Calls the active LLM provider with a system + user prompt and returns the text response.
  * Reuses the same provider/key/model resolution as the rest of the LLM routes.
@@ -7460,6 +7777,7 @@ async function callLlmText(systemPrompt: string, userPrompt: string): Promise<st
     if (!openaiKey) throw new Error("LLM_API_KEY is not configured.");
     const r = await fetch("https://api.openai.com/v1/chat/completions", {
       method: "POST",
+      signal: llmUpstreamFetchSignal(),
       headers: { Authorization: `Bearer ${openaiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         model: settings.model || "gpt-4o-mini",
@@ -7472,17 +7790,18 @@ async function callLlmText(systemPrompt: string, userPrompt: string): Promise<st
       }),
     });
     if (!r.ok) {
-      const err = await r.json().catch(() => ({})) as any;
-      throw new Error(`OpenAI error: ${err?.error?.message || r.statusText}`);
+      const err = (await r.json().catch(() => ({}))) as unknown;
+      throw new Error(`OpenAI error: ${vendorApiErrorMessage(err) || r.statusText}`);
     }
-    const d = await r.json() as any;
-    return (d?.choices?.[0]?.message?.content ?? "").trim();
+    const d = (await r.json()) as unknown;
+    return openaiChatCompletionText(d);
   }
 
   if (settings.provider === "anthropic") {
     if (!anthropicKey) throw new Error("ANTHROPIC_API_KEY is not configured.");
     const r = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
+      signal: llmUpstreamFetchSignal(),
       headers: { "x-api-key": anthropicKey, "anthropic-version": "2023-06-01", "Content-Type": "application/json" },
       body: JSON.stringify({
         model: settings.model || "claude-3-haiku-20240307",
@@ -7493,11 +7812,11 @@ async function callLlmText(systemPrompt: string, userPrompt: string): Promise<st
       }),
     });
     if (!r.ok) {
-      const err = await r.json().catch(() => ({})) as any;
-      throw new Error(`Anthropic error: ${err?.error?.message || r.statusText}`);
+      const err = (await r.json().catch(() => ({}))) as unknown;
+      throw new Error(`Anthropic error: ${vendorApiErrorMessage(err) || r.statusText}`);
     }
-    const d = await r.json() as any;
-    return ((d?.content?.[0] as any)?.text ?? "").trim();
+    const d = (await r.json()) as unknown;
+    return anthropicMessagesText(d);
   }
 
   if (settings.provider === "google") {
@@ -7506,6 +7825,7 @@ async function callLlmText(systemPrompt: string, userPrompt: string): Promise<st
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${googleKey}`;
     const r = await fetch(url, {
       method: "POST",
+      signal: llmUpstreamFetchSignal(),
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         contents: [{ role: "user", parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
@@ -7513,11 +7833,11 @@ async function callLlmText(systemPrompt: string, userPrompt: string): Promise<st
       }),
     });
     if (!r.ok) {
-      const err = await r.json().catch(() => ({})) as any;
-      throw new Error(`Google AI error: ${err?.error?.message || r.statusText}`);
+      const err = (await r.json().catch(() => ({}))) as unknown;
+      throw new Error(`Google AI error: ${vendorApiErrorMessage(err) || r.statusText}`);
     }
-    const d = await r.json() as any;
-    return (d?.candidates?.[0]?.content?.parts?.[0]?.text ?? "").trim();
+    const d = (await r.json()) as unknown;
+    return googleGenerateContentText(d);
   }
 
   throw new Error(`Unsupported LLM provider: ${settings.provider}`);
@@ -7526,7 +7846,7 @@ async function callLlmText(systemPrompt: string, userPrompt: string): Promise<st
 async function getActiveLlmSettings(): Promise<LlmSettings> {
   await ensureLlmSettingsTableExists();
 
-  const rows = await prisma.$queryRaw<any[]>`
+  const rows = await prisma.$queryRaw<LlmSettingsDbRow[]>`
     SELECT TOP 1
       [Provider] as provider,
       [Model] as model,
@@ -7597,14 +7917,15 @@ async function updateLlmCacheUsage(id: number) {
   });
 }
 
-function normalizeLlmSettingsInput(body: any): LlmSettings {
-  const provider = typeof body?.provider === "string" ? body.provider.trim().toLowerCase() : "openai";
-  const model = typeof body?.model === "string" ? body.model.trim() : "gpt-4o-mini";
-  const temperature = toFiniteNumber(body?.temperature, 0.7);
-  const maxTokens = Math.max(100, Math.min(4000, Math.trunc(toFiniteNumber(body?.maxTokens, 1000))));
+function normalizeLlmSettingsInput(body: unknown): LlmSettings {
+  const b = body !== null && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  const provider = typeof b.provider === "string" ? b.provider.trim().toLowerCase() : "openai";
+  const model = typeof b.model === "string" ? b.model.trim() : "gpt-4o-mini";
+  const temperature = toFiniteNumber(b.temperature, 0.7);
+  const maxTokens = Math.max(100, Math.min(4000, Math.trunc(toFiniteNumber(b.maxTokens, 1000))));
   const systemPrompt =
-    typeof body?.systemPrompt === "string" && body.systemPrompt.trim() !== ""
-      ? body.systemPrompt
+    typeof b.systemPrompt === "string" && b.systemPrompt.trim() !== ""
+      ? b.systemPrompt
       : null;
 
   if (!["openai", "anthropic", "google"].includes(provider)) {
@@ -7647,9 +7968,12 @@ app.get("/api/settings/llm", async (req, res) => {
       apiKeys,
       settings,
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("Error in GET /api/settings/llm:", err);
-    return res.status(500).json({ message: err?.message || "Failed to load LLM settings" });
+    return res.status(500).json({
+      message: "Failed to load LLM settings",
+      error: publicApiErrorDetail(err),
+    });
   }
 });
 
@@ -7669,38 +7993,65 @@ app.get("/api/settings/llm/google-models", async (req, res) => {
 
     const resp = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`,
-      { method: "GET" },
+      { method: "GET", signal: llmUpstreamFetchSignal() },
     );
 
     if (!resp.ok) {
       let details = "";
       try {
-        const errorData = await resp.json();
-        details =
-          errorData?.error?.message ||
-          errorData?.message ||
-          JSON.stringify(errorData);
+        const errorData = (await resp.json()) as unknown;
+        const fromVendor = vendorApiErrorMessage(errorData);
+        const msg =
+          errorData !== null && typeof errorData === "object"
+            ? (errorData as Record<string, unknown>).message
+            : undefined;
+        const fromTop = typeof msg === "string" ? msg : "";
+        details = (fromVendor ?? fromTop) || "";
+        if (!details) {
+          try {
+            details = JSON.stringify(errorData);
+          } catch {
+            details = "";
+          }
+        }
       } catch {
         // ignore parse errors
       }
       return res.status(502).json({
-        message: `Google AI ListModels error: ${details || resp.statusText}`,
+        message: "Google AI ListModels request failed.",
+        error: publicApiErrorDetail(details || resp.statusText, 500),
       });
     }
 
-    const data = await resp.json();
-    const models: any[] = Array.isArray(data?.models) ? data.models : [];
-    const generateModels = models
-      .filter((m) => Array.isArray(m?.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
-      .map((m) => normalizeGoogleModelName(m?.name, ""))
-      .filter((name) => !!name);
+    const data = (await resp.json()) as unknown;
+    const rawModels: unknown[] =
+      data !== null &&
+      typeof data === "object" &&
+      "models" in data &&
+      Array.isArray((data as Record<string, unknown>).models)
+        ? ((data as Record<string, unknown>).models as unknown[])
+        : [];
+    const generateModels = rawModels
+      .filter((m): m is Record<string, unknown> => m !== null && typeof m === "object")
+      .filter(
+        (m: Record<string, unknown>) =>
+          Array.isArray(m.supportedGenerationMethods) &&
+          (m.supportedGenerationMethods as unknown[]).includes("generateContent"),
+      )
+      .map((m: Record<string, unknown>) => normalizeGoogleModelName(m.name, ""))
+      .filter((name: string): name is string => name.length > 0);
 
     // De-dupe + stable sort
-    const unique = Array.from(new Set(generateModels)).sort((a, b) => a.localeCompare(b));
+    const unique = Array.from(new Set(generateModels)).sort((a: string, b: string) =>
+      a.localeCompare(b),
+    );
     return res.json({ models: unique });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("Error in GET /api/settings/llm/google-models:", err);
-    return res.status(500).json({ message: err?.message || "Failed to load Google models" });
+    return res.status(500).json({
+      message: "Failed to load Google models",
+      error: publicApiErrorDetail(err),
+    });
   }
 });
 
@@ -7730,9 +8081,12 @@ app.post("/api/settings/llm", async (req, res) => {
     ]);
 
     return res.json({ success: true });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("Error in POST /api/settings/llm:", err);
-    return res.status(400).json({ message: err?.message || "Failed to save LLM settings" });
+    return res.status(400).json({
+      message: "Failed to save LLM settings",
+      error: publicApiErrorDetail(err),
+    });
   }
 });
 
@@ -7757,6 +8111,7 @@ app.post("/api/settings/llm/test", async (req, res) => {
 
       fetchResponse = await fetch("https://api.openai.com/v1/chat/completions", {
         method: "POST",
+        signal: llmUpstreamFetchSignal(),
         headers: {
           Authorization: `Bearer ${apiKey}`,
           "Content-Type": "application/json",
@@ -7783,6 +8138,7 @@ app.post("/api/settings/llm/test", async (req, res) => {
 
       fetchResponse = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
+        signal: llmUpstreamFetchSignal(),
         headers: {
           "x-api-key": apiKey,
           "anthropic-version": "2023-06-01",
@@ -7814,8 +8170,12 @@ app.post("/api/settings/llm/test", async (req, res) => {
       const googleModel = normalizeGoogleModelName(settings.model, "gemini-1.5-flash");
       try {
         assertGoogleSupportsGenerateContent(googleModel);
-      } catch (e: any) {
-        return res.json({ success: false, message: e?.message || "Invalid Google model" });
+      } catch (e: unknown) {
+        return res.json({
+          success: false,
+          message: "Invalid Google model",
+          error: publicApiErrorDetail(e),
+        });
       }
 
       console.log("[llm-test] provider=google", {
@@ -7827,6 +8187,7 @@ app.post("/api/settings/llm/test", async (req, res) => {
         `https://generativelanguage.googleapis.com/v1beta/models/${googleModel}:generateContent?key=${apiKey}`,
         {
           method: "POST",
+          signal: llmUpstreamFetchSignal(),
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             contents: [
@@ -7863,14 +8224,19 @@ app.post("/api/settings/llm/test", async (req, res) => {
       }
       return res.json({
         success: false,
-        message: `${errorPrefix} test failed: ${details || fetchResponse.statusText}`,
+        message: `${errorPrefix} test failed.`,
+        error: publicApiErrorDetail(details || fetchResponse.statusText, 500),
       });
     }
 
     return res.json({ success: true, message: "Connection successful." });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("Error in POST /api/settings/llm/test:", err);
-    return res.json({ success: false, message: err?.message || "Connection test failed." });
+    return res.json({
+      success: false,
+      message: "Connection test failed.",
+      error: publicApiErrorDetail(err),
+    });
   }
 });
 
@@ -8022,6 +8388,7 @@ Format your response as clear, organized sections.`;
     if (settings.provider === "openai") {
       const fetchResponse = await fetch("https://api.openai.com/v1/chat/completions", {
         method: "POST",
+        signal: llmUpstreamFetchSignal(),
         headers: {
           Authorization: `Bearer ${providerApiKey}`,
           "Content-Type": "application/json",
@@ -8058,6 +8425,7 @@ Format your response as clear, organized sections.`;
     } else if (settings.provider === "anthropic") {
       const fetchResponse = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
+        signal: llmUpstreamFetchSignal(),
         headers: {
           "x-api-key": providerApiKey,
           "anthropic-version": "2023-06-01",
@@ -8108,6 +8476,7 @@ Format your response as clear, organized sections.`;
         `https://generativelanguage.googleapis.com/v1beta/models/${googleModel}:generateContent?key=${providerApiKey}`,
         {
           method: "POST",
+          signal: llmUpstreamFetchSignal(),
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             contents: [
@@ -8140,11 +8509,13 @@ Format your response as clear, organized sections.`;
         const maybeRetryAfter = parseRetryAfterSecondsFromMessage(details);
         if (statusCode === 429 || /quota exceeded|rate limit|too many requests/i.test(details)) {
           if (maybeRetryAfter !== null) res.setHeader("Retry-After", String(maybeRetryAfter));
+          const detailTail = IS_PRODUCTION ? "" : ` ${details || fetchResponse.statusText}`;
           return res.status(429).json({
             message:
               `Google AI API rate limit/quota exceeded. ` +
-              `Check billing/quota in Google AI Studio / GCP. ` +
-              `${details || fetchResponse.statusText}`,
+              `Check billing/quota in Google AI Studio / GCP.` +
+              detailTail,
+            error: publicApiErrorDetail(details || fetchResponse.statusText, 500),
             retryAfterSeconds: maybeRetryAfter ?? undefined,
             provider: "google",
             model: `google/${googleModel}`,
@@ -8153,7 +8524,8 @@ Format your response as clear, organized sections.`;
 
         // Other non-OK Google errors: bubble up as 502 to distinguish upstream failures from our server errors.
         return res.status(502).json({
-          message: `Google AI API error: ${details || fetchResponse.statusText}`,
+          message: "Google AI API request failed.",
+          error: publicApiErrorDetail(details || fetchResponse.statusText, 500),
           provider: "google",
           model: `google/${googleModel}`,
           statusCode,
@@ -8193,9 +8565,12 @@ Format your response as clear, organized sections.`;
       model: modelLabel,
       responseTimeMs,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Error generating LLM actions:", error);
-    return res.status(500).json({ message: error?.message || "Failed to generate AI recommendations" });
+    return res.status(500).json({
+      message: "Failed to generate AI recommendations",
+      error: publicApiErrorDetail(error),
+    });
   }
 });
 
@@ -8381,19 +8756,19 @@ GUIDELINES:
 ${contextSummary}`;
 
     const conversationHistory = Array.isArray(messages)
-      ? messages
-        .filter((m: any) => m && typeof m === "object")
-        .map((m: any) => ({
-          role: m.role,
-          content: m.content,
-        }))
-        .filter(
-          (m: any) =>
-            (m.role === "user" || m.role === "assistant") &&
-            typeof m.content === "string" &&
-            m.content.trim() !== "",
-        )
-        .slice(-10)
+      ? (messages as unknown[])
+          .filter((m): m is Record<string, unknown> => m !== null && typeof m === "object")
+          .map((m) => ({
+            role: m.role,
+            content: m.content,
+          }))
+          .filter(
+            (m): m is { role: "user" | "assistant"; content: string } =>
+              (m.role === "user" || m.role === "assistant") &&
+              typeof m.content === "string" &&
+              m.content.trim() !== "",
+          )
+          .slice(-10)
       : [];
 
     const llm = await getActiveLlmSettings();
@@ -8403,6 +8778,7 @@ ${contextSummary}`;
 
     const response = await fetch("https://api.openai.com/v1/chat/completions", {
       method: "POST",
+      signal: llmUpstreamFetchSignal(),
       headers: {
         Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
@@ -8422,20 +8798,31 @@ ${contextSummary}`;
     if (!response.ok) {
       let details = "";
       try {
-        const errorData = await response.json();
-        details =
-          errorData?.error?.message ||
-          errorData?.message ||
-          JSON.stringify(errorData);
+        const errorData = (await response.json()) as unknown;
+        const fromVendor = vendorApiErrorMessage(errorData);
+        const msg =
+          errorData !== null && typeof errorData === "object"
+            ? (errorData as Record<string, unknown>).message
+            : undefined;
+        const fromTop = typeof msg === "string" ? msg : "";
+        let d = (fromVendor ?? fromTop) || "";
+        if (!d) {
+          try {
+            d = JSON.stringify(errorData);
+          } catch {
+            d = "";
+          }
+        }
+        details = d;
       } catch {
         // ignore parse errors
       }
       throw new Error(`OpenAI API error: ${details || response.statusText}`);
     }
 
-    const data = await response.json();
-    const answer = data?.choices?.[0]?.message?.content ?? "";
-    const tokenUsage = data?.usage?.total_tokens ?? 0;
+    const data = (await response.json()) as unknown;
+    const answer = openaiChatCompletionText(data);
+    const tokenUsage = openaiChatCompletionTotalTokens(data);
 
     const responseTimeMs = Date.now() - startTime;
 
@@ -8450,18 +8837,16 @@ ${contextSummary}`;
         totalAmount: analytics.summary.totalAmount,
       },
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Error in AI denial chat:", error);
-    return res
-      .status(500)
-      .json({ message: error?.message || "Failed to process chat request" });
+    return res.status(500).json({
+      message: "Failed to process chat request",
+      error: publicApiErrorDetail(error),
+    });
   }
 });
 
-// Simple health check so you can verify the server is running
-app.get("/api/health", (_req, res) => {
-  res.json({ status: "ok" });
-});
+app.use(healthRouter);
 
 (async () => {
   const httpServer = http.createServer(app);
@@ -8474,9 +8859,13 @@ app.get("/api/health", (_req, res) => {
   }
 
   // Generic error handler
-  app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
-    const status = err?.status || err?.statusCode || 500;
-    const message = err?.message || "Internal Server Error";
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const e = err as { status?: number; statusCode?: number; message?: string };
+    const status = e?.status || e?.statusCode || 500;
+    let message = e?.message || "Internal Server Error";
+    if (IS_PRODUCTION && status >= 500) {
+      message = "Internal Server Error";
+    }
 
     res.status(status).json({ message });
     // Log full error to console

@@ -298,12 +298,38 @@ export default function TaskManagerPage() {
           return;
         }
 
+        const billingId = full?.BillingID != null ? String(full.BillingID).trim() : "";
+        if (!billingId) {
+          toast({
+            title: "Missing Billing ID",
+            description: "This charge must have a Billing ID for the insurance policy step.",
+            variant: "destructive",
+          });
+          return;
+        }
+
+        const billingCharge = {
+          BillingID: billingId,
+          PatientId: full?.PatientId != null ? full.PatientId : null,
+          ChargePrimaryCompanyId: full?.ChargePrimaryCompanyId ?? null,
+          PrimaryInsuranceCompanyId: full?.PrimaryInsuranceCompanyId ?? null,
+          InsuranceCompanyId: full?.InsuranceCompanyId ?? null,
+          PrimaryPolicyNo: full?.PrimaryPolicyNo ?? null,
+          DosDate: full?.DosDate ?? null,
+          FirstName: full?.FirstName ?? null,
+          LastName: full?.LastName ?? null,
+          DOB: full?.DOB ?? null,
+          PrimaryPolicyHolderDOB: full?.PrimaryPolicyHolderDOB ?? null,
+          PatientPhone: full?.PatientPhone ?? null,
+        };
+
         const availabilityRes = await fetch("/api/medicate-availability-check", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           credentials: "include",
           body: JSON.stringify({
             chargesReportDataId: id,
+            billingCharge,
             medicateSearch: {
               medicaidBillingNumber,
               dateOfBirth,

@@ -3,7 +3,11 @@ import { normalizeLegacyTicketStatus, type TicketLifecycleStatus } from "../../s
 
 export const SYSTEM_TICKET_TYPE = "SYSTEM" as const;
 export const SYSTEM_TICKET_SOURCE = "AUTOMATION" as const;
+/** Separate ticket for billing-only visibility after OHID / Playwright workflows complete. */
+export const SYSTEM_TICKET_SOURCE_BILLING_SUMMARY = "BILLING_AUTOMATION_SUMMARY" as const;
 export const SYSTEM_TICKET_PROCESS_DENIAL_MANAGEMENT = "DENIAL_MANAGEMENT" as const;
+/** Billing summary ticket process type (distinct from parent denial workflow ticket). */
+export const SYSTEM_TICKET_PROCESS_OHID_BILLING_REPORT = "OHID_PLAYWRIGHT_BILLING_SUMMARY" as const;
 
 export type SystemTicketStatus = TicketLifecycleStatus;
 

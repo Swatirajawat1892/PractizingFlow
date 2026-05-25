@@ -87,6 +87,29 @@ type TicketRow = {
 
 type TicketsResponse = { data: TicketRow[] };
 
+/** Server `SYSTEM_TICKET_SOURCE_BILLING_SUMMARY` — OHID billing summary spin-off tickets. */
+const SOURCE_BILLING_AUTOMATION_SUMMARY = "BILLING_AUTOMATION_SUMMARY";
+
+function reporterUserId(row: TicketRow): number | null {
+  const joined = row.createdBy?.id;
+  if (typeof joined === "number" && Number.isFinite(joined)) return joined;
+  const raw = row.createdById;
+  return typeof raw === "number" && Number.isFinite(raw) ? raw : null;
+}
+
+/** "System" filter should include workflow automation and billing-summary tickets. */
+function matchesTicketSourceFilter(
+  row: TicketRow,
+  sourceFilter: "ALL" | "MANUAL" | "AUTOMATION",
+): boolean {
+  if (sourceFilter === "ALL") return true;
+  if (sourceFilter === "MANUAL") return row.source === "MANUAL";
+  return row.source === "AUTOMATION" || row.source === SOURCE_BILLING_AUTOMATION_SUMMARY;
+}
+
+/** Max assignee names shown in the table cell; remainder opens a modal. */
+const ASSIGNEES_PREVIEW_LIMIT = 3;
+
 function statusBadgeVariant(status: string): "default" | "secondary" | "destructive" | "outline" {
   const s = normalizeLegacyTicketStatus(status);
   switch (s) {
@@ -182,6 +205,7 @@ export default function TicketsPage() {
   const [priorityTicket, setPriorityTicket] = useState<TicketRow | null>(null);
   const [priorityChoice, setPriorityChoice] = useState<"High" | "Medium" | "Low">("Medium");
   const [deleteTicket, setDeleteTicket] = useState<TicketRow | null>(null);
+  const [assigneesModalTicket, setAssigneesModalTicket] = useState<TicketRow | null>(null);
   const [statusTicket, setStatusTicket] = useState<TicketRow | null>(null);
   const [statusChoice, setStatusChoice] = useState<SystemTicketStatus>("CREATED");
   const [statusCloseNote, setStatusCloseNote] = useState("");
@@ -489,7 +513,7 @@ export default function TicketsPage() {
     const counts = { all: 0, open: 0, closed: 0, writeOff: 0, escalated: 0 };
     const myId = Number((authUser as any)?.id);
     let base = myTicketsOnly && myId
-      ? rows.filter((r) => r.createdBy?.id === myId)
+      ? rows.filter((r) => reporterUserId(r) === myId)
       : [...rows];
     // Apply same non-status filters so cards match the visible list
     const q = searchQuery.trim().toLowerCase();
@@ -506,7 +530,7 @@ export default function TicketsPage() {
       base = base.filter((r) => r.priority === priorityFilter);
     }
     if (sourceFilter !== "ALL") {
-      base = base.filter((r) => r.source === sourceFilter);
+      base = base.filter((r) => matchesTicketSourceFilter(r, sourceFilter));
     }
     for (const r of base) {
       const s = normalizeLegacyTicketStatus(r.status);
@@ -535,17 +559,17 @@ export default function TicketsPage() {
     }
     if (reporterFilter !== "ALL") {
       const rid = Number(reporterFilter);
-      result = result.filter((r) => r.createdBy?.id === rid);
+      result = result.filter((r) => reporterUserId(r) === rid);
     }
     if (priorityFilter !== "ALL") {
       result = result.filter((r) => (r.priority || "Medium") === priorityFilter);
     }
     if (myTicketsOnly) {
       const myId = Number((authUser as any)?.id);
-      if (myId) result = result.filter((r) => r.createdBy?.id === myId);
+      if (myId) result = result.filter((r) => reporterUserId(r) === myId);
     }
     if (sourceFilter !== "ALL") {
-      result = result.filter((r) => r.source === sourceFilter);
+      result = result.filter((r) => matchesTicketSourceFilter(r, sourceFilter));
     }
     result = [...result].sort((a, b) => {
       const diff = new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
@@ -629,6 +653,31 @@ export default function TicketsPage() {
               onClick={() => deleteTicket && deleteTicketMutation.mutate(deleteTicket.id)}
             >
               {deleteTicketMutation.isPending ? "Deleting..." : "Delete ticket"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={assigneesModalTicket !== null} onOpenChange={(open) => { if (!open) setAssigneesModalTicket(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Assignees</DialogTitle>
+            <DialogDescription className="text-xs">
+              {assigneesModalTicket?.ticketNumber ? (
+                <span className="font-mono text-foreground">{assigneesModalTicket.ticketNumber}</span>
+              ) : null}
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="max-h-[min(60vh,420px)] space-y-2 overflow-y-auto pr-1 text-sm">
+            {assigneesModalTicket?.assignedUsers?.map((u) => (
+              <li key={u.id} className="leading-snug border-b border-border/50 pb-2 last:border-0 last:pb-0">
+                {u.name}
+              </li>
+            ))}
+          </ul>
+          <DialogFooter>
+            <Button type="button" variant="outline" className="cursor-pointer" onClick={() => setAssigneesModalTicket(null)}>
+              Close
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1478,13 +1527,25 @@ export default function TicketsPage() {
                       )}
                       <TableCell className="py-3 align-top max-w-[220px]">
                         {t.assignedUsers && t.assignedUsers.length > 0 ? (
-                          <ul className="text-xs text-muted-foreground space-y-0.5">
-                            {t.assignedUsers.map((u) => (
-                              <li key={u.id} className="leading-snug truncate" title={u.name}>
-                                {u.name}
-                              </li>
-                            ))}
-                          </ul>
+                          <div className="text-xs text-muted-foreground space-y-0.5">
+                            <ul className="space-y-0.5">
+                              {t.assignedUsers.slice(0, ASSIGNEES_PREVIEW_LIMIT).map((u) => (
+                                <li key={u.id} className="leading-snug truncate" title={u.name}>
+                                  {u.name}
+                                </li>
+                              ))}
+                            </ul>
+                            {t.assignedUsers.length > ASSIGNEES_PREVIEW_LIMIT ? (
+                              <Button
+                                type="button"
+                                variant="link"
+                                className="h-auto p-0 text-xs font-medium text-primary"
+                                onClick={() => setAssigneesModalTicket(t)}
+                              >
+                                +{t.assignedUsers.length - ASSIGNEES_PREVIEW_LIMIT} more
+                              </Button>
+                            ) : null}
+                          </div>
                         ) : (
                           <span className="text-xs text-amber-700 dark:text-amber-500/90">None yet</span>
                         )}

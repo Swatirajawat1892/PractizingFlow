@@ -1,0 +1,6 @@
+- generic [ref=e2]:
+  - generic [ref=e12]:
+    - img "One Healthcare ID Logo" [ref=e13]
+    - paragraph [ref=e14]: Your session has expired, please go back and try again.
+  - status "loadingText" [ref=e4]:
+    - generic [ref=e6]: Loading...

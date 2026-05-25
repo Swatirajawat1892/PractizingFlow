@@ -1,0 +1,22 @@
+- generic [active] [ref=e1]:
+  - heading "Claims" [level=1] [ref=e2]
+  - generic [ref=e3]:
+    - text: Member ID
+    - textbox "Member ID" [ref=e4]
+  - generic [ref=e5]:
+    - text: Date of birth
+    - textbox "Date of birth" [ref=e6]
+  - paragraph [ref=e7]: Select range
+  - generic [ref=e8]:
+    - radio "Custom date" [ref=e9]
+    - text: Custom date
+  - generic [ref=e10]:
+    - radio "Predefined date" [ref=e11]
+    - text: Predefined date
+  - generic [ref=e12]:
+    - text: First service date
+    - textbox "First service date" [ref=e13]
+  - generic [ref=e14]:
+    - text: Last service date
+    - textbox "Last service date" [ref=e15]
+  - button "Submit search" [ref=e16]
